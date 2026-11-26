@@ -22,6 +22,8 @@ import {
   ReconciliationReport,
   TransactionType,
   ReferralRecord,
+  ReferralHistoryEntry,
+  AdminReferrerSummary,
   RoundSettlementNotice,
   FeatureModule,
   MlmCommissionEntry,
@@ -2176,17 +2178,22 @@ class AuthoritativeStore {
     const seenReferredUids = new Set(direct.map((r) => r.referredUid));
     const referrer = this.users[referrerUid];
     const referrerCodeUpper = referrer?.referralCode?.trim().toUpperCase();
+    const referrerUidUpper = referrerUid.trim().toUpperCase();
+    const referrerPhoneClean = this.normalizePhone(referrer?.phone);
 
-    // Also include any referred user whose user record already carries referredBy / referredByCode
+    // Also include any referred user whose user record carries referredBy / referredByCode (by code, UID, or phone)
     const extras: ReferralRecord[] = [];
     for (const u of Object.values(this.users)) {
       if (!u || !u.uid || u.uid === referrerUid || u.uid.startsWith('usr_demo_') || this.deletedUserUids.has(u.uid)) continue;
       if (seenReferredUids.has(u.uid)) continue;
       const matchesByUid = u.referredBy === referrerUid;
+      const cleanRefCode = (u.referredByCode || '').trim().toUpperCase();
+      const cleanRefDigits = this.normalizePhone(cleanRefCode);
       const matchesByCode = Boolean(
-        referrerCodeUpper &&
-          u.referredByCode &&
-          u.referredByCode.trim().toUpperCase() === referrerCodeUpper
+        cleanRefCode &&
+          ((referrerCodeUpper && cleanRefCode === referrerCodeUpper) ||
+            cleanRefCode === referrerUidUpper ||
+            (referrerPhoneClean && cleanRefDigits.length === 10 && cleanRefDigits === referrerPhoneClean))
       );
       if (matchesByUid || matchesByCode) {
         seenReferredUids.add(u.uid);
@@ -2212,6 +2219,298 @@ class AuthoritativeStore {
   }
   public getReferralByReferred(referredUid: string): ReferralRecord | undefined {
     return this.referrals.find((r) => r.referredUid === referredUid);
+  }
+
+  public getUserPendingMlmTransactionAmount(uid: string): number {
+    return Math.round(
+      this.transactions
+        .filter((t) => t.uid === uid && t.type === 'mlm_commission' && t.status === 'pending')
+        .reduce((sum, t) => sum + (Number(t.amount) || 0), 0) * 100
+    ) / 100;
+  }
+
+  private buildReferralHistoryEntry(
+    ref: ReferralRecord,
+    tier: 1 | 2 | 3 = 1,
+    earnerUidOverride?: string
+  ): ReferralHistoryEntry {
+    const earnerUid = earnerUidOverride || ref.referrerUid;
+    const referrer = this.users[ref.referrerUid];
+    const referredUser = this.users[ref.referredUid];
+
+    const referredPhone = ref.referredPhone || referredUser?.phone || '';
+    const referredUsername =
+      referredUser?.name || referredUser?.username || ref.referredUsername || `Player_${ref.referredUid.slice(-4)}`;
+    const referrerUsername =
+      referrer?.name || referrer?.username || ref.referrerUsername || `Player_${ref.referrerUid.slice(-4)}`;
+    const referrerPhone = referrer?.phone || '';
+    const referrerCode = ref.referralCode || referrer?.referralCode || '';
+
+    const allDeps = this.getDepositsForUser(ref.referredUid, referredPhone);
+    const approvedDeps = allDeps.filter((d) => d.status === 'approved');
+    const pendingDeps = allDeps.filter((d) => d.status === 'pending');
+
+    const approvedSum = approvedDeps.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+    const pendingDepositAmount =
+      Math.round(pendingDeps.reduce((sum, d) => sum + (Number(d.amount) || 0), 0) * 100) / 100;
+    const userTotalDep = Math.max(
+      Number(referredUser?.totalDeposited) || 0,
+      Number(referredUser?.totalDeposit) || 0
+    );
+    const totalDepositedAmount =
+      Math.round(Math.max(approvedSum, userTotalDep, Number(ref.firstDepositAmount) || 0) * 100) / 100;
+
+    const firstDepositAt =
+      approvedDeps.length > 0
+        ? Math.min(...approvedDeps.map((d) => d.reviewedAt || d.submittedAt || Date.now()))
+        : ref.firstDepositApprovedAt || referredUser?.firstDepositApprovedAt;
+    const lastDepositAt =
+      approvedDeps.length > 0
+        ? Math.max(...approvedDeps.map((d) => d.reviewedAt || d.submittedAt || 0))
+        : firstDepositAt;
+
+    const hasDeposited =
+      approvedDeps.length > 0 ||
+      totalDepositedAmount > 0 ||
+      Boolean(ref.firstDepositApprovedAt || referredUser?.firstDepositApprovedAt);
+
+    const depositCount = Math.max(approvedDeps.length, hasDeposited ? 1 : 0);
+    const firstDepositAmount =
+      Number(ref.firstDepositAmount) ||
+      (approvedDeps.length > 0 ? Number(approvedDeps[approvedDeps.length - 1]?.amount || 0) : totalDepositedAmount);
+
+    const refTurnover = Object.values(ref.dailyTurnover || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+    const userTurnover = Object.values(referredUser?.dailyBettingActivity || {}).reduce(
+      (s, v) => s + (Number(v) || 0),
+      0
+    );
+    const totalTurnover = Math.round(Math.max(refTurnover, userTurnover) * 100) / 100;
+
+    const directBonusAmount = Number(ref.bonusAmount) || (this.adminSettings.referralBonusAmount ?? 120);
+    const effectiveDirectStatus: ReferralRecord['status'] =
+      hasDeposited && ref.status === 'pending_deposit' ? 'activity_in_progress' : ref.status;
+
+    const creditedDirectBonus = tier === 1 && effectiveDirectStatus === 'credited' ? directBonusAmount : 0;
+    const pendingDirectBonus =
+      tier === 1 &&
+      (effectiveDirectStatus === 'pending_deposit' ||
+        effectiveDirectStatus === 'activity_in_progress' ||
+        effectiveDirectStatus === 'eligible')
+        ? directBonusAmount
+        : 0;
+
+    const mlmEntries = this.mlmCommissions.filter(
+      (c) => c.earnerUid === earnerUid && c.sourceUid === ref.referredUid
+    );
+    const mlmUnclaimedCommission =
+      Math.round(
+        mlmEntries.filter((c) => !c.claimed).reduce((s, c) => s + (Number(c.commissionAmount) || 0), 0) * 100
+      ) / 100;
+    const mlmClaimedCommission =
+      Math.round(
+        mlmEntries.filter((c) => c.claimed).reduce((s, c) => s + (Number(c.commissionAmount) || 0), 0) * 100
+      ) / 100;
+    const mlmTotalCommission = Math.round((mlmUnclaimedCommission + mlmClaimedCommission) * 100) / 100;
+
+    const pendingCommissionTotal = Math.round((pendingDirectBonus + mlmUnclaimedCommission) * 100) / 100;
+    const paidCommissionTotal = Math.round((creditedDirectBonus + mlmClaimedCommission) * 100) / 100;
+
+    return {
+      referral: {
+        ...ref,
+        status: effectiveDirectStatus,
+        firstDepositApprovedAt: ref.firstDepositApprovedAt || firstDepositAt,
+        firstDepositAmount: ref.firstDepositAmount || (firstDepositAmount > 0 ? firstDepositAmount : undefined)
+      },
+      tier,
+      referrerUid: ref.referrerUid,
+      referrerUsername,
+      referrerPhone,
+      referrerCode,
+      referredUid: ref.referredUid,
+      referredUsername,
+      referredPhone,
+      registeredAt: ref.registeredAt || referredUser?.createdAt || Date.now(),
+      hasDeposited,
+      depositCount,
+      totalDepositedAmount,
+      pendingDepositAmount,
+      firstDepositAmount,
+      firstDepositAt,
+      lastDepositAt,
+      totalTurnover,
+      qualifyingDaysCompleted: Number(ref.qualifyingDaysCompleted) || 0,
+      directBonusStatus: effectiveDirectStatus,
+      directBonusAmount,
+      pendingDirectBonus,
+      creditedDirectBonus,
+      mlmUnclaimedCommission,
+      mlmClaimedCommission,
+      mlmTotalCommission,
+      pendingCommissionTotal,
+      paidCommissionTotal
+    };
+  }
+
+  public getReferralHistoryForUser(referrerUid: string, includeMultiTier: boolean = true): ReferralHistoryEntry[] {
+    const seenReferred = new Set<string>();
+    const results: ReferralHistoryEntry[] = [];
+
+    const l1Refs = this.getUserReferrals(referrerUid).filter(
+      (r) => r && r.referredUid && !r.referredUid.startsWith('usr_demo_') && !this.deletedUserUids.has(r.referredUid)
+    );
+    for (const r of l1Refs) {
+      if (seenReferred.has(r.referredUid)) continue;
+      seenReferred.add(r.referredUid);
+      results.push(this.buildReferralHistoryEntry(r, 1, referrerUid));
+    }
+
+    if (includeMultiTier) {
+      const l1Uids = l1Refs.map((r) => r.referredUid);
+      const l2Uids: string[] = [];
+      for (const l1Uid of l1Uids) {
+        const l2Refs = this.getUserReferrals(l1Uid).filter(
+          (r) =>
+            r &&
+            r.referredUid &&
+            r.referredUid !== referrerUid &&
+            !r.referredUid.startsWith('usr_demo_') &&
+            !this.deletedUserUids.has(r.referredUid)
+        );
+        for (const r of l2Refs) {
+          if (seenReferred.has(r.referredUid)) continue;
+          seenReferred.add(r.referredUid);
+          l2Uids.push(r.referredUid);
+          results.push(this.buildReferralHistoryEntry(r, 2, referrerUid));
+        }
+      }
+      for (const l2Uid of l2Uids) {
+        const l3Refs = this.getUserReferrals(l2Uid).filter(
+          (r) =>
+            r &&
+            r.referredUid &&
+            r.referredUid !== referrerUid &&
+            !r.referredUid.startsWith('usr_demo_') &&
+            !this.deletedUserUids.has(r.referredUid)
+        );
+        for (const r of l3Refs) {
+          if (seenReferred.has(r.referredUid)) continue;
+          seenReferred.add(r.referredUid);
+          results.push(this.buildReferralHistoryEntry(r, 3, referrerUid));
+        }
+      }
+    }
+
+    return results.sort((a, b) => (b.registeredAt || 0) - (a.registeredAt || 0));
+  }
+
+  public getAllReferralsUnified(): ReferralRecord[] {
+    const byReferred = new Map<string, ReferralRecord>();
+    for (const r of this.referrals) {
+      if (!r || !r.referredUid || !r.referrerUid) continue;
+      if (r.referredUid.startsWith('usr_demo_') || this.deletedUserUids.has(r.referredUid)) continue;
+      if (!byReferred.has(r.referredUid)) {
+        byReferred.set(r.referredUid, r);
+      }
+    }
+
+    const byCode = new Map<string, UserRecord>();
+    const byUidUpper = new Map<string, UserRecord>();
+    const byPhone = new Map<string, UserRecord>();
+    for (const cand of Object.values(this.users)) {
+      if (!cand || !cand.uid || this.deletedUserUids.has(cand.uid)) continue;
+      if (cand.referralCode) {
+        byCode.set(cand.referralCode.trim().toUpperCase(), cand);
+      }
+      byUidUpper.set(cand.uid.trim().toUpperCase(), cand);
+      const cp = this.normalizePhone(cand.phone);
+      if (cp) byPhone.set(cp, cand);
+    }
+
+    for (const u of Object.values(this.users)) {
+      if (!u || !u.uid || u.uid.startsWith('usr_demo_') || this.deletedUserUids.has(u.uid)) continue;
+      if (byReferred.has(u.uid)) continue;
+      let referrer: UserRecord | undefined = u.referredBy ? this.users[u.referredBy] : undefined;
+      if (!referrer && u.referredByCode) {
+        const cleanCode = u.referredByCode.trim().toUpperCase();
+        const cleanDigits = this.normalizePhone(cleanCode);
+        referrer =
+          byCode.get(cleanCode) ||
+          byUidUpper.get(cleanCode) ||
+          (cleanDigits.length === 10 ? byPhone.get(cleanDigits) : undefined);
+      }
+      if (referrer && referrer.uid !== u.uid) {
+        byReferred.set(u.uid, {
+          id: `ref_${referrer.uid}_${u.uid}`,
+          referrerUid: referrer.uid,
+          referrerUsername: referrer.username || referrer.name || `Player_${referrer.uid.slice(-4)}`,
+          referredUid: u.uid,
+          referredUsername: u.username || u.name || `Player_${u.uid.slice(-4)}`,
+          referredPhone: u.phone || '',
+          referralCode: u.referredByCode || referrer.referralCode || '',
+          registeredAt: u.createdAt || Date.now(),
+          firstDepositApprovedAt: u.firstDepositApprovedAt,
+          qualifyingDaysCompleted: 0,
+          dailyTurnover: {},
+          status: u.firstDepositApprovedAt ? 'activity_in_progress' : 'pending_deposit',
+          bonusAmount: this.adminSettings.referralBonusAmount ?? 120
+        });
+      }
+    }
+
+    return Array.from(byReferred.values()).sort((a, b) => (b.registeredAt || 0) - (a.registeredAt || 0));
+  }
+
+  public getAllReferralsDetailed(): ReferralHistoryEntry[] {
+    return this.getAllReferralsUnified().map((r) => this.buildReferralHistoryEntry(r, 1));
+  }
+
+  public getAdminReferrerSummaries(): AdminReferrerSummary[] {
+    const detailed = this.getAllReferralsDetailed();
+    const groups = new Map<string, ReferralHistoryEntry[]>();
+    for (const item of detailed) {
+      if (!item.referrerUid) continue;
+      const arr = groups.get(item.referrerUid) || [];
+      arr.push(item);
+      groups.set(item.referrerUid, arr);
+    }
+
+    const summaries: AdminReferrerSummary[] = [];
+    groups.forEach((items, referrerUid) => {
+      const refUser = this.users[referrerUid];
+      const depositedCount = items.filter((i) => i.hasDeposited).length;
+      const notDepositedCount = items.length - depositedCount;
+      const totalDepositContribution =
+        Math.round(items.reduce((s, i) => s + (i.totalDepositedAmount || 0), 0) * 100) / 100;
+      const totalTurnover = Math.round(items.reduce((s, i) => s + (i.totalTurnover || 0), 0) * 100) / 100;
+      const pendingCommissionTotal =
+        Math.round(items.reduce((s, i) => s + (i.pendingCommissionTotal || 0), 0) * 100) / 100;
+      const paidCommissionTotal =
+        Math.round(items.reduce((s, i) => s + (i.paidCommissionTotal || 0), 0) * 100) / 100;
+
+      summaries.push({
+        referrerUid,
+        referrerUsername:
+          refUser?.name || refUser?.username || items[0]?.referrerUsername || `Player_${referrerUid.slice(-4)}`,
+        referrerPhone: refUser?.phone || items[0]?.referrerPhone || '',
+        referrerCode: refUser?.referralCode || items[0]?.referrerCode || '',
+        totalReferrals: items.length,
+        depositedCount,
+        notDepositedCount,
+        totalDepositContribution,
+        totalTurnover,
+        pendingCommissionTotal,
+        paidCommissionTotal,
+        referrals: items
+      });
+    });
+
+    return summaries.sort(
+      (a, b) =>
+        b.totalReferrals - a.totalReferrals ||
+        b.totalDepositContribution - a.totalDepositContribution ||
+        b.depositedCount - a.depositedCount
+    );
   }
   public getLiveBets(): LiveBet[] { return this.liveBets; }
 
@@ -7429,7 +7728,14 @@ class AuthoritativeStore {
         totalReferrals: resolvedRefCount,
         signupBonusStatus: userData.signupBonusStatus ?? 'pending',
         signupBonusAmount: userData.signupBonusAmount ?? 200,
+        signupBonusTxId: userData.signupBonusTxId,
+        signupBonusClaimed: userData.signupBonusClaimed,
+        signupBonusPending: userData.signupBonusPending,
         firstDepositBonusStatus: userData.firstDepositBonusStatus ?? 'pending',
+        firstDepositBonusAmount: userData.firstDepositBonusAmount,
+        firstDepositBonusTxId: userData.firstDepositBonusTxId,
+        firstDepositBonusClaimed: userData.firstDepositBonusClaimed,
+        firstDepositApprovedAt: userData.firstDepositApprovedAt,
         dailyBettingActivity: userData.dailyBettingActivity || {},
         devices: userData.devices || {}
       };
@@ -7671,26 +7977,41 @@ class AuthoritativeStore {
         }
       }
 
-      user.firstDepositApprovedAt = Date.now();
+      user.firstDepositApprovedAt = user.firstDepositApprovedAt || Date.now();
+    }
 
-      // Update active referral record if user was referred and referrals program is enabled
-      const refEnabled = this.isFeatureEnabled('referrals') && this.adminSettings.featureReferrals !== false;
-      const ref = this.referrals.find((r) => r.referredUid === dep.uid && r.status === 'pending_deposit');
-      if (ref && refEnabled) {
-        ref.status = 'activity_in_progress';
-        ref.firstDepositApprovedAt = Date.now();
-        ref.firstDepositAmount = dep.amount;
-        if (this.onReferralSaved) {
-          try { this.onReferralSaved(ref); } catch (e) { console.warn('onReferralSaved error:', e); }
-        }
-        this.logAudit({
-          actor: adminId,
-          category: 'FINANCIAL',
-          action: 'REFERRAL_10DAY_ACTIVATED',
-          details: `10-day betting countdown initiated for referee ${ref.referredUsername} (Referrer: ${ref.referrerUsername}).`,
-          targetUser: ref.referrerUid
-        });
+    // Always update cumulative deposited totals and link pending referral record on any approved deposit
+    const approvedSumForUser = this.deposits
+      .filter((d) => d.uid === dep.uid && d.status === 'approved')
+      .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+    const nextTotalDep = Math.round(Math.max(approvedSumForUser, (Number(user.totalDeposited) || 0) + dep.amount) * 100) / 100;
+    user.totalDeposited = nextTotalDep;
+    user.totalDeposit = nextTotalDep;
+    if (!user.firstDepositApprovedAt) {
+      user.firstDepositApprovedAt = Date.now();
+    }
+
+    this.bindPendingReferrals();
+    const refEnabled = this.isFeatureEnabled('referrals') && this.adminSettings.featureReferrals !== false;
+    const ref = this.referrals.find((r) => r.referredUid === dep.uid && r.status === 'pending_deposit');
+    if (ref && refEnabled) {
+      ref.status = 'activity_in_progress';
+      ref.firstDepositApprovedAt = ref.firstDepositApprovedAt || Date.now();
+      ref.firstDepositAmount = ref.firstDepositAmount || dep.amount;
+      if (this.onReferralSaved) {
+        try { this.onReferralSaved(ref); } catch (e) { console.warn('onReferralSaved error:', e); }
       }
+      this.logAudit({
+        actor: adminId,
+        category: 'FINANCIAL',
+        action: 'REFERRAL_10DAY_ACTIVATED',
+        details: `10-day betting countdown initiated for referee ${ref.referredUsername} (Referrer: ${ref.referrerUsername}).`,
+        targetUser: ref.referrerUid
+      });
+    }
+
+    if (this.onUserSaved) {
+      try { this.onUserSaved(user); } catch (e) { console.warn('onUserSaved deposit sync error:', e); }
     }
 
     dep.status = 'approved';

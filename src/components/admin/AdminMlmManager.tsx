@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Layers,
   Users,
@@ -13,7 +13,10 @@ import {
   Download,
   ShieldCheck,
   Percent,
-  Award
+  Award,
+  UserCheck,
+  UserX,
+  Clock
 } from 'lucide-react';
 import { store } from '../../services/store';
 import { apiClient } from '../../services/apiClient';
@@ -30,10 +33,12 @@ export const AdminMlmManager: React.FC<AdminMlmManagerProps> = ({ adminId, maste
   const [activeSubTab, setActiveSubTab] = useState<'overview' | 'members' | 'commissions' | 'settings'>('overview');
   const [searchTerm, setSearchTerm] = useState('');
   const [tierFilter, setTierFilter] = useState<'all' | 1 | 2 | 3>('all');
-  const [, setTick] = useState(0);
+  const [depositFilter, setDepositFilter] = useState<'all' | 'deposited' | 'not_deposited'>('all');
+  const [tick, setTick] = useState(0);
 
   const adminSettings: AdminSettings = store.getAdminSettings();
-  const referrals = store.getReferrals();
+  const allDetailedReferrals = useMemo(() => store.getAllReferralsDetailed(), [tick]);
+  const referrerSummaries = useMemo(() => store.getAdminReferrerSummaries(), [tick]);
 
   // Local state for admin editable MLM settings
   const [l1Rate, setL1Rate] = useState<number>(adminSettings.mlmLevel1Rate ?? 1.0);
@@ -46,6 +51,7 @@ export const AdminMlmManager: React.FC<AdminMlmManagerProps> = ({ adminId, maste
   const allCommissions: MlmCommissionEntry[] = store.getAllMlmCommissions();
 
   useEffect(() => {
+    store.bindPendingReferrals();
     return store.subscribe(() => setTick((t) => t + 1));
   }, []);
 
@@ -56,6 +62,30 @@ export const AdminMlmManager: React.FC<AdminMlmManagerProps> = ({ adminId, maste
     setMlmFeatureEnabled(adminSettings.featureMlm !== false);
     setBonusAmt(adminSettings.referralBonusAmount ?? 120);
   }, [adminSettings.updatedAt]);
+
+  const depositedCount = useMemo(
+    () => allDetailedReferrals.filter((r) => r.hasDeposited).length,
+    [allDetailedReferrals]
+  );
+  const notDepositedCount = allDetailedReferrals.length - depositedCount;
+
+  const filteredTreeRows = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return allDetailedReferrals.filter((entry) => {
+      if (depositFilter === 'deposited' && !entry.hasDeposited) return false;
+      if (depositFilter === 'not_deposited' && entry.hasDeposited) return false;
+      if (tierFilter !== 'all' && entry.tier !== tierFilter) return false;
+      if (!q) return true;
+      return (
+        entry.referrerUsername.toLowerCase().includes(q) ||
+        entry.referrerUid.toLowerCase().includes(q) ||
+        entry.referrerCode.toLowerCase().includes(q) ||
+        entry.referredUsername.toLowerCase().includes(q) ||
+        entry.referredUid.toLowerCase().includes(q) ||
+        entry.referredPhone.toLowerCase().includes(q)
+      );
+    });
+  }, [allDetailedReferrals, depositFilter, tierFilter, searchTerm]);
 
   const handleSaveMlmSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,11 +142,21 @@ export const AdminMlmManager: React.FC<AdminMlmManagerProps> = ({ adminId, maste
       {/* SUB-TAB 1: OVERVIEW */}
       {activeSubTab === 'overview' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
             <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-1">
               <span className="text-[10px] text-slate-500 uppercase font-bold block">Total Referral Links</span>
-              <span className="font-mono font-black text-2xl text-amber-300">{referrals.length}</span>
+              <span className="font-mono font-black text-2xl text-amber-300">{allDetailedReferrals.length}</span>
               <span className="text-[10px] text-slate-400 block">Active partnership chains</span>
+            </div>
+            <div className="p-4 rounded-2xl bg-emerald-950/30 border border-emerald-500/30 shadow-xl space-y-1">
+              <span className="text-[10px] text-emerald-300 uppercase font-bold block">Deposited ✓</span>
+              <span className="font-mono font-black text-2xl text-emerald-400">{depositedCount}</span>
+              <span className="text-[10px] text-emerald-300/80 block">Funded invitees</span>
+            </div>
+            <div className="p-4 rounded-2xl bg-rose-950/30 border border-rose-500/30 shadow-xl space-y-1">
+              <span className="text-[10px] text-rose-300 uppercase font-bold block">Not Deposited ✗</span>
+              <span className="font-mono font-black text-2xl text-rose-400">{notDepositedCount}</span>
+              <span className="text-[10px] text-rose-300/80 block">Zero deposit yet</span>
             </div>
             <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-1">
               <span className="text-[10px] text-slate-500 uppercase font-bold block">Level 1 Direct Rate</span>
@@ -133,6 +173,61 @@ export const AdminMlmManager: React.FC<AdminMlmManagerProps> = ({ adminId, maste
               <span className="font-mono font-black text-2xl text-sky-400">{l3Rate}%</span>
               <span className="text-[10px] text-sky-300 block">Extended Network Cut</span>
             </div>
+          </div>
+
+          {/* Referrals Per User Breakdown Card */}
+          <div className="p-5 rounded-3xl bg-slate-900 border border-slate-800 space-y-3 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-white uppercase tracking-wider flex items-center space-x-2">
+                <Award className="w-4 h-4 text-amber-400" />
+                <span>Referrals Per User (Who Has How Many & Deposit Status)</span>
+              </h4>
+              <span className="text-xs font-mono text-slate-400">
+                {referrerSummaries.length} Referrer(s)
+              </span>
+            </div>
+
+            {referrerSummaries.length === 0 ? (
+              <div className="text-xs text-slate-400 py-4 text-center">
+                No referrers recorded yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs text-slate-300">
+                  <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                    <tr>
+                      <th className="p-3">Referrer</th>
+                      <th className="p-3">Total Referrals</th>
+                      <th className="p-3">Deposited ✓</th>
+                      <th className="p-3">Not Deposited ✗</th>
+                      <th className="p-3">Total Deposit ₹</th>
+                      <th className="p-3">Pending Payout</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {referrerSummaries.slice(0, 20).map((s) => (
+                      <tr key={s.referrerUid} className="hover:bg-slate-800/40 transition">
+                        <td className="p-3">
+                          <div className="font-bold text-white">{s.referrerUsername}</div>
+                          <div className="text-[10px] font-mono text-amber-300">
+                            #{s.referrerUid} {s.referrerCode ? `· ${s.referrerCode}` : ''}
+                          </div>
+                        </td>
+                        <td className="p-3 font-mono font-black text-amber-300">{s.totalReferrals}</td>
+                        <td className="p-3 font-mono font-black text-emerald-400">{s.depositedCount}</td>
+                        <td className="p-3 font-mono font-black text-rose-400">{s.notDepositedCount}</td>
+                        <td className="p-3 font-mono font-bold text-sky-300">
+                          ₹{s.totalDepositContribution.toLocaleString('en-IN')}
+                        </td>
+                        <td className="p-3 font-mono font-bold text-purple-300">
+                          ₹{s.pendingCommissionTotal.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           <div className="p-5 rounded-3xl bg-slate-900 border border-slate-800 space-y-3">
@@ -171,11 +266,11 @@ export const AdminMlmManager: React.FC<AdminMlmManagerProps> = ({ adminId, maste
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search referrer or referee username / phone..."
+                placeholder="Search referrer/referee name, UID, phone, or referral code..."
                 className="w-full bg-slate-900 border border-slate-800 rounded-2xl pl-10 pr-4 py-2.5 text-xs text-white focus:outline-none focus:border-amber-500"
               />
             </div>
-            <div className="flex gap-1.5 shrink-0">
+            <div className="flex flex-wrap gap-1.5 shrink-0">
               {(['all', 1, 2, 3] as const).map((tier) => (
                 <button
                   key={String(tier)}
@@ -193,6 +288,34 @@ export const AdminMlmManager: React.FC<AdminMlmManagerProps> = ({ adminId, maste
             </div>
           </div>
 
+          {/* Deposit Filter Pills */}
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'all', label: `All (${allDetailedReferrals.length})` },
+                { id: 'deposited', label: `Deposited ✓ (${depositedCount})` },
+                { id: 'not_deposited', label: `Not Deposited ✗ (${notDepositedCount})` }
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setDepositFilter(pill.id)}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold border transition ${
+                  depositFilter === pill.id
+                    ? pill.id === 'deposited'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                      : pill.id === 'not_deposited'
+                      ? 'bg-rose-500 text-white border-rose-400'
+                      : 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
           <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs text-slate-300">
@@ -200,55 +323,78 @@ export const AdminMlmManager: React.FC<AdminMlmManagerProps> = ({ adminId, maste
                   <tr>
                     <th className="p-3.5">Referrer (Upline)</th>
                     <th className="p-3.5">Referred Player (Downline)</th>
-                    <th className="p-3.5">Registered Date</th>
+                    <th className="p-3.5">Deposit Status</th>
+                    <th className="p-3.5">Turnover / Payout</th>
                     <th className="p-3.5">10-Day Progress</th>
                     <th className="p-3.5">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
-                  {referrals
-                    .filter((r) => {
-                      const q = searchTerm.toLowerCase();
-                      const matchSearch =
-                        !q ||
-                        (r.referrerUsername || '').toLowerCase().includes(q) ||
-                        (r.referredUsername || '').toLowerCase().includes(q) ||
-                        (r.referredPhone || '').includes(searchTerm);
-                      if (!matchSearch) return false;
-                      // Direct referral records are Tier L1; filter out when viewing L2/L3-only unless all/L1 selected
-                      if (tierFilter !== 'all' && tierFilter !== 1) return false;
-                      return true;
-                    })
-                    .map((ref) => (
-                      <tr key={ref.id} className="hover:bg-slate-800/40 transition">
-                        <td className="p-3.5 font-bold text-amber-300">{ref.referrerUsername || '-'}</td>
-                        <td className="p-3.5 font-bold text-white">
-                          {ref.referredUsername || '-'}
+                  {filteredTreeRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center text-slate-400 text-xs">
+                        No referral records matched your filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredTreeRows.map((entry) => (
+                      <tr key={entry.referral.id} className="hover:bg-slate-800/40 transition">
+                        <td className="p-3.5">
+                          <div className="font-bold text-amber-300">{entry.referrerUsername || '-'}</div>
+                          <div className="text-[10px] font-mono text-slate-500">#{entry.referrerUid}</div>
+                        </td>
+                        <td className="p-3.5">
+                          <div className="font-bold text-white">{entry.referredUsername || '-'}</div>
                           <span className="text-[10px] text-slate-500 font-mono block">
-                            +91 {ref.referredPhone || '-'}
+                            #{entry.referredUid} · +91 {entry.referredPhone || '-'}
+                          </span>
+                          <span className="text-[10px] text-slate-500 block">
+                            Joined {new Date(entry.registeredAt).toLocaleDateString('en-IN')}
                           </span>
                         </td>
-                        <td className="p-3.5 font-mono text-slate-400">
-                          {new Date(ref.registeredAt || Date.now()).toLocaleDateString('en-IN')}
+                        <td className="p-3.5">
+                          {entry.hasDeposited ? (
+                            <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
+                              <UserCheck className="w-3 h-3" />
+                              Deposited ₹{entry.totalDepositedAmount.toLocaleString('en-IN')} ✓
+                            </span>
+                          ) : entry.pendingDepositAmount > 0 ? (
+                            <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              Reviewing ₹{entry.pendingDepositAmount.toLocaleString('en-IN')}
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1">
+                              <UserX className="w-3 h-3" />
+                              Not Deposited ✗
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3.5 font-mono">
+                          <div className="text-slate-200">Turn: ₹{entry.totalTurnover.toLocaleString('en-IN')}</div>
+                          <div className="text-[10px] text-amber-300">
+                            Pend: ₹{entry.pendingCommissionTotal.toFixed(2)}
+                          </div>
                         </td>
                         <td className="p-3.5 font-mono text-cyan-300">
-                          {ref.qualifyingDaysCompleted ?? 0} / {adminSettings.referralRequiredDays ?? 10} Days
+                          {entry.qualifyingDaysCompleted ?? 0} / {adminSettings.referralRequiredDays ?? 10} Days
                         </td>
                         <td className="p-3.5">
                           <span
                             className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center space-x-1 ${
-                              ref.status === 'credited'
+                              entry.directBonusStatus === 'credited'
                                 ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
-                                : ref.status === 'eligible'
+                                : entry.directBonusStatus === 'eligible'
                                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                                 : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                             }`}
                           >
-                            <span>{(ref.status || 'pending').toUpperCase()}</span>
+                            <span>{(entry.directBonusStatus || 'pending').toUpperCase()}</span>
                           </span>
                         </td>
                       </tr>
-                    ))}
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

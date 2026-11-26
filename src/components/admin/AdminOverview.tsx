@@ -76,6 +76,12 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab }) =
   const withdrawals = store.getWithdrawals();
   const pastRounds = store.getPastRounds();
   const allTransactions = store.getAllTransactionsFlat();
+  const allDetailedReferrals = store.getAllReferralsDetailed();
+  const referrerSummaries = store.getAdminReferrerSummaries();
+  const refDepositedCount = allDetailedReferrals.filter((r) => r.hasDeposited).length;
+  const refNotDepositedCount = allDetailedReferrals.length - refDepositedCount;
+  const refDepositVolume =
+    Math.round(allDetailedReferrals.reduce((sum, r) => sum + (r.totalDepositedAmount || 0), 0) * 100) / 100;
 
   const totalUsers = users.length;
   const activeUsersCount = users.filter((u) => u.status === 'active').length;
@@ -271,6 +277,42 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ onNavigateTab }) =
             <Settings className="w-4 h-4" />
           </button>
         </div>
+      </div>
+
+      {/* Live Referrals & Deposit Status Card */}
+      <div className="p-4 rounded-2xl bg-slate-900/95 border border-indigo-500/40 shadow-xl flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center space-x-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 flex items-center justify-center shrink-0">
+            <Gift className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-brand font-black text-sm text-white">
+                Referral Users &amp; Deposit Tracking
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                {referrerSummaries.length} Referrers · {allDetailedReferrals.length} Invited
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                Deposited ✓: {refDepositedCount}
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                Not Deposited ✗: {refNotDepositedCount}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Total Referral Deposit Volume:{' '}
+              <strong className="font-mono text-emerald-400">₹{refDepositVolume.toLocaleString('en-IN')}</strong> · View every referrer&apos;s invited users and deposit status.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigateTab('bonuses_referral')}
+          className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:brightness-110 text-white font-black text-xs transition shrink-0 shadow"
+        >
+          View Referrals &amp; Deposits &rarr;
+        </button>
       </div>
 
       {/* 6 Colorful KPI Cards Grid */}

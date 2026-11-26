@@ -405,32 +405,45 @@ export const AccountView: React.FC<AccountViewProps> = ({
         )}
 
         {/* Refer & Earn Commission Program */}
-        {isMlmAffiliateEnabled && (
-          <button
-            onClick={onOpenReferral}
-            className="w-full p-4 flex items-center justify-between hover:bg-slate-800/50 transition group bg-indigo-950/20"
-          >
-            <div className="flex items-center space-x-3">
-              <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-500/30 text-indigo-400 flex items-center justify-center">
-                <Users className="w-4 h-4" />
-              </div>
-              <div className="text-left">
-                <div className="flex items-center space-x-2">
-                  <span className="font-bold text-slate-200 group-hover:text-amber-300 block">
-                    Refer & Earn (₹{adminSettings.referralBonusAmount ?? 120} + 3-Tier Commission)
-                  </span>
-                  <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 text-[9px] font-black uppercase">
-                    REFER & EARN
-                  </span>
+        {isMlmAffiliateEnabled && (() => {
+          const userRefHistory = store.getReferralHistoryForUser(user.uid, true);
+          const refDepositedCount = userRefHistory.filter((i) => i.hasDeposited).length;
+          const refNotDepositedCount = userRefHistory.length - refDepositedCount;
+          return (
+            <button
+              onClick={onOpenReferral}
+              className="w-full p-4 flex items-center justify-between hover:bg-slate-800/50 transition group bg-indigo-950/20"
+            >
+              <div className="flex items-center space-x-3 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4" />
                 </div>
-                <span className="text-[11px] text-slate-500">
-                  Invite friends & earn ₹{adminSettings.referralBonusAmount ?? 120} cash bonus + {adminSettings.mlmLevel1Rate ?? 1}% / {adminSettings.mlmLevel2Rate ?? 0.5}% / {adminSettings.mlmLevel3Rate ?? 0.25}% team rewards
-                </span>
+                <div className="text-left min-w-0">
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    <span className="font-bold text-slate-200 group-hover:text-amber-300 block">
+                      Refer & Earn (₹{adminSettings.referralBonusAmount ?? 120} + 3-Tier Commission)
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 text-[9px] font-black uppercase">
+                      {userRefHistory.length} INVITED
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-slate-500 block">
+                    Invite friends & track who deposited vs not deposited + {adminSettings.mlmLevel1Rate ?? 1}% / {adminSettings.mlmLevel2Rate ?? 0.5}% / {adminSettings.mlmLevel3Rate ?? 0.25}% rewards
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
+                      Deposited ✓: {refDepositedCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
+                      Not Deposited ✗: {refNotDepositedCount}
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-indigo-400 group-hover:translate-x-0.5 transition" />
-          </button>
-        )}
+              <ChevronRight className="w-4 h-4 text-indigo-400 group-hover:translate-x-0.5 transition shrink-0" />
+            </button>
+          );
+        })()}
 
         {/* Redeem Gift Code */}
         {isGiftCodesEnabled && (

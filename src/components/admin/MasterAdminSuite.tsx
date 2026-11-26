@@ -229,7 +229,13 @@ export const MasterAdminSuite: React.FC<MasterAdminSuiteProps> = ({
     },
     { id: 'transactions', label: 'Transactions', title: 'Transactions & Wallet Ledger', icon: FileSpreadsheet },
     { id: 'bets_logs', label: 'Bets & Game Logs', title: 'Bets & Game Logs', icon: Dice5 },
-    { id: 'bonuses_referral', label: 'Bonuses & Referral', title: 'Bonus & Referral', icon: Gift },
+    {
+      id: 'bonuses_referral',
+      label: 'Bonuses & Referral',
+      title: 'Referrals, Deposits & Bonuses',
+      icon: Gift,
+      badge: store.getAllReferralsDetailed().length
+    },
     { id: 'mlm_management', label: 'Refer & Earn', title: 'Refer & Earn Management', icon: Layers },
     { id: 'gift_codes', label: 'Gift Codes', title: 'Gift Code Management', icon: Ticket },
     { id: 'game_management', label: 'Game Management', title: 'Game Management', icon: Gamepad2 },

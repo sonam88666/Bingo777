@@ -182,34 +182,49 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
       )}
 
       {/* 2. REFER & EARN PROGRAM CARD */}
-      {isReferralsEnabled && (
-        <div
-          onClick={() => onOpenReferral && onOpenReferral()}
-          className="p-4 rounded-3xl bg-gradient-to-r from-indigo-950 via-slate-900 to-slate-950 border border-indigo-500/40 hover:border-amber-400 cursor-pointer shadow-xl transition group"
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-3.5">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300 shrink-0 group-hover:scale-105 transition">
-                <Users className="w-6 h-6" />
-              </div>
-              <div>
-                <div className="flex items-center space-x-2">
-                  <h4 className="font-brand font-black text-sm text-slate-100 group-hover:text-amber-300 transition">
-                    Refer & Earn ₹{referralBonusAmt} Cash
-                  </h4>
-                  <span className="text-[9px] font-black px-2 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
-                    REAL MONEY
-                  </span>
+      {isReferralsEnabled && (() => {
+        const userRefHistory = user ? store.getReferralHistoryForUser(user.uid, true) : [];
+        const refDepCount = userRefHistory.filter((i) => i.hasDeposited).length;
+        const refNoDepCount = userRefHistory.length - refDepCount;
+        return (
+          <div
+            onClick={() => onOpenReferral && onOpenReferral()}
+            className="p-4 rounded-3xl bg-gradient-to-r from-indigo-950 via-slate-900 to-slate-950 border border-indigo-500/40 hover:border-amber-400 cursor-pointer shadow-xl transition group"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center space-x-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300 shrink-0 group-hover:scale-105 transition">
+                  <Users className="w-6 h-6" />
                 </div>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Invite friends. Earn ₹{referralBonusAmt} per friend after {referralDaysReq}-day betting qualification!
-                </p>
+                <div className="min-w-0">
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    <h4 className="font-brand font-black text-sm text-slate-100 group-hover:text-amber-300 transition">
+                      Refer & Earn ₹{referralBonusAmt} Cash
+                    </h4>
+                    <span className="text-[9px] font-black px-2 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
+                      {user ? `${userRefHistory.length} REFERRALS` : 'REAL MONEY'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Invite friends, view invited users & track who deposited ({referralDaysReq}-day bonus + team commission)!
+                  </p>
+                  {user && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
+                        Deposited ✓: {refDepCount}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
+                        Not Deposited ✗: {refNoDepCount}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
+              <ChevronRight className="w-5 h-5 text-indigo-400 group-hover:translate-x-1 transition shrink-0" />
             </div>
-            <ChevronRight className="w-5 h-5 text-indigo-400 group-hover:translate-x-1 transition shrink-0" />
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 7-Day Daily Check-In Streak */}
       {isDailyCheckinEnabled && (

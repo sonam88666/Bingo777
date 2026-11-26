@@ -397,6 +397,52 @@ export interface ReferralRecord {
   rejectionReason?: string;
 }
 
+export interface ReferralHistoryEntry {
+  referral: ReferralRecord;
+  tier: 1 | 2 | 3;
+  referrerUid: string;
+  referrerUsername: string;
+  referrerPhone: string;
+  referrerCode: string;
+  referredUid: string;
+  referredUsername: string;
+  referredPhone: string;
+  registeredAt: number;
+  hasDeposited: boolean;
+  depositCount: number;
+  totalDepositedAmount: number;
+  pendingDepositAmount: number;
+  firstDepositAmount: number;
+  firstDepositAt?: number;
+  lastDepositAt?: number;
+  totalTurnover: number;
+  qualifyingDaysCompleted: number;
+  directBonusStatus: ReferralRecord['status'];
+  directBonusAmount: number;
+  pendingDirectBonus: number;
+  creditedDirectBonus: number;
+  mlmUnclaimedCommission: number;
+  mlmClaimedCommission: number;
+  mlmTotalCommission: number;
+  pendingCommissionTotal: number;
+  paidCommissionTotal: number;
+}
+
+export interface AdminReferrerSummary {
+  referrerUid: string;
+  referrerUsername: string;
+  referrerPhone: string;
+  referrerCode: string;
+  totalReferrals: number;
+  depositedCount: number;
+  notDepositedCount: number;
+  totalDepositContribution: number;
+  totalTurnover: number;
+  pendingCommissionTotal: number;
+  paidCommissionTotal: number;
+  referrals: ReferralHistoryEntry[];
+}
+
 export interface WalletTransaction {
   id: string; // unique transaction ID, e.g. "tx_1729112345678_k9x2"
   uid: string;

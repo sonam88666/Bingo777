@@ -1,16 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Gift,
   Percent,
   Users,
   CheckCircle2,
   XCircle,
-  Clock
+  Clock,
+  Search,
+  ChevronDown,
+  ChevronRight,
+  IndianRupee,
+  UserCheck,
+  UserX,
+  Layers
 } from 'lucide-react';
 import { store } from '../../services/store';
 import { firebaseSync } from '../../services/firebaseSync';
 import { apiClient } from '../../services/apiClient';
 import { useToast } from '../common/Toast';
+import { ReferralHistoryEntry } from '../../types';
 
 interface AdminBonusesReferralProps {
   adminId: string;
@@ -19,16 +27,23 @@ interface AdminBonusesReferralProps {
 
 export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ adminId, masterToken }) => {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<'settings' | 'referral_list' | 'history'>('settings');
-  const [, setTick] = useState(0);
+  const [activeTab, setActiveTab] = useState<'referrer_overview' | 'settings' | 'referral_list' | 'history'>('referrer_overview');
+  const [tick, setTick] = useState(0);
+  const [overviewSearch, setOverviewSearch] = useState('');
+  const [depositFilter, setDepositFilter] = useState<'all' | 'deposited' | 'not_deposited'>('all');
+  const [overviewMode, setOverviewMode] = useState<'by_referrer' | 'all_referrals'>('by_referrer');
+  const [expandedReferrerUid, setExpandedReferrerUid] = useState<string | null>(null);
+  const [expandAllReferrers, setExpandAllReferrers] = useState<boolean>(true);
 
   useEffect(() => {
+    store.bindPendingReferrals();
     const unsub = store.subscribe(() => setTick((t) => t + 1));
     return unsub;
   }, []);
 
   const currentSettings = store.getAdminSettings();
-  const referrals = store.getReferrals();
+  const allDetailedReferrals = useMemo(() => store.getAllReferralsDetailed(), [tick]);
+  const referrerSummaries = useMemo(() => store.getAdminReferrerSummaries(), [tick]);
 
   const [signupBonusEnabled, setSignupBonusEnabled] = useState<boolean>(currentSettings.featureSignupBonus !== false);
   const [signupBonusAmount, setSignupBonusAmount] = useState<number>(currentSettings.signupBonusAmount ?? 200);
@@ -115,6 +130,7 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
   };
 
   const handleReviewReferral = async (refId: string, action: 'approve' | 'reject') => {
+    store.bindPendingReferrals();
     const reason =
       action === 'approve'
         ? 'Qualifying activity verified by Master Admin'
@@ -139,23 +155,141 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
     }
   };
 
-  const activeReferrals = referrals.filter((r) => r.status !== 'credited' && r.status !== 'rejected');
-  const historyReferrals = referrals.filter((r) => r.status === 'credited' || r.status === 'rejected');
+  const totalDepositedCount = useMemo(
+    () => allDetailedReferrals.filter((r) => r.hasDeposited).length,
+    [allDetailedReferrals]
+  );
+  const totalNotDepositedCount = allDetailedReferrals.length - totalDepositedCount;
+  const totalDepositVolume = useMemo(
+    () => Math.round(allDetailedReferrals.reduce((sum, r) => sum + (r.totalDepositedAmount || 0), 0) * 100) / 100,
+    [allDetailedReferrals]
+  );
+
+  const matchesDepositFilter = (entry: ReferralHistoryEntry) => {
+    if (depositFilter === 'deposited') return entry.hasDeposited;
+    if (depositFilter === 'not_deposited') return !entry.hasDeposited;
+    return true;
+  };
+
+  const matchesSearch = (entry: ReferralHistoryEntry, query: string) => {
+    if (!query) return true;
+    const q = query.toLowerCase();
+    return (
+      entry.referrerUsername.toLowerCase().includes(q) ||
+      entry.referrerUid.toLowerCase().includes(q) ||
+      entry.referrerPhone.toLowerCase().includes(q) ||
+      entry.referrerCode.toLowerCase().includes(q) ||
+      entry.referredUsername.toLowerCase().includes(q) ||
+      entry.referredUid.toLowerCase().includes(q) ||
+      entry.referredPhone.toLowerCase().includes(q)
+    );
+  };
+
+  const filteredOverviewReferrals = useMemo(
+    () =>
+      allDetailedReferrals.filter(
+        (entry) => matchesDepositFilter(entry) && matchesSearch(entry, overviewSearch.trim())
+      ),
+    [allDetailedReferrals, depositFilter, overviewSearch]
+  );
+
+  const filteredReferrerSummaries = useMemo(() => {
+    const q = overviewSearch.trim().toLowerCase();
+    return referrerSummaries
+      .map((summary) => {
+        const referrerMatch =
+          !q ||
+          summary.referrerUsername.toLowerCase().includes(q) ||
+          summary.referrerUid.toLowerCase().includes(q) ||
+          summary.referrerPhone.toLowerCase().includes(q) ||
+          summary.referrerCode.toLowerCase().includes(q);
+
+        const matchingChildren = summary.referrals.filter((child) => {
+          if (!matchesDepositFilter(child)) return false;
+          if (!q || referrerMatch) return true;
+          return (
+            child.referredUsername.toLowerCase().includes(q) ||
+            child.referredUid.toLowerCase().includes(q) ||
+            child.referredPhone.toLowerCase().includes(q)
+          );
+        });
+
+        if (matchingChildren.length === 0) {
+          if (referrerMatch && depositFilter === 'all') {
+            return summary;
+          }
+          return null;
+        }
+        return {
+          ...summary,
+          visibleReferrals: matchingChildren
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [referrerSummaries, overviewSearch, depositFilter]);
+
+  const activeReferrals = useMemo(
+    () =>
+      allDetailedReferrals.filter(
+        (r) =>
+          r.directBonusStatus !== 'credited' &&
+          r.directBonusStatus !== 'rejected' &&
+          matchesDepositFilter(r) &&
+          matchesSearch(r, overviewSearch.trim())
+      ),
+    [allDetailedReferrals, depositFilter, overviewSearch]
+  );
+
+  const historyReferrals = useMemo(
+    () =>
+      allDetailedReferrals.filter(
+        (r) =>
+          (r.directBonusStatus === 'credited' || r.directBonusStatus === 'rejected') &&
+          matchesDepositFilter(r) &&
+          matchesSearch(r, overviewSearch.trim())
+      ),
+    [allDetailedReferrals, depositFilter, overviewSearch]
+  );
+
+  const renderDepositBadge = (entry: ReferralHistoryEntry) => {
+    if (entry.hasDeposited) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+          <UserCheck className="w-3 h-3" />
+          Deposited ₹{entry.totalDepositedAmount.toLocaleString('en-IN')} ✓
+        </span>
+      );
+    }
+    if (entry.pendingDepositAmount > 0) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+          <Clock className="w-3 h-3" />
+          Reviewing ₹{entry.pendingDepositAmount.toLocaleString('en-IN')}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+        <UserX className="w-3 h-3" />
+        Not Deposited ✗
+      </span>
+    );
+  };
 
   return (
     <div className="space-y-4">
       {/* Top Segmented Tabs */}
-      <div className="bg-slate-900 border border-slate-800 p-1 rounded-2xl grid grid-cols-3 gap-1">
+      <div className="bg-slate-900 border border-slate-800 p-1 rounded-2xl grid grid-cols-2 sm:grid-cols-4 gap-1">
         <button
           type="button"
-          onClick={() => setActiveTab('settings')}
+          onClick={() => setActiveTab('referrer_overview')}
           className={`py-2.5 px-3 rounded-xl text-xs font-bold transition whitespace-nowrap ${
-            activeTab === 'settings'
+            activeTab === 'referrer_overview'
               ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-sm'
               : 'text-slate-400 hover:text-slate-100'
           }`}
         >
-          Settings
+          Referrals & Deposits ({allDetailedReferrals.length})
         </button>
         <button
           type="button"
@@ -166,7 +300,7 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
               : 'text-slate-400 hover:text-slate-100'
           }`}
         >
-          Referral List ({activeReferrals.length})
+          Pending Review ({allDetailedReferrals.filter((r) => r.directBonusStatus !== 'credited' && r.directBonusStatus !== 'rejected').length})
         </button>
         <button
           type="button"
@@ -177,7 +311,18 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
               : 'text-slate-400 hover:text-slate-100'
           }`}
         >
-          History ({historyReferrals.length})
+          Settled ({allDetailedReferrals.filter((r) => r.directBonusStatus === 'credited' || r.directBonusStatus === 'rejected').length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('settings')}
+          className={`py-2.5 px-3 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+            activeTab === 'settings'
+              ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-sm'
+              : 'text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          Bonus Settings
         </button>
       </div>
 
@@ -412,52 +557,459 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
         </form>
       )}
 
-      {/* TAB 2: REFERRAL LIST */}
+      {/* TAB 2: BY USER & DEPOSITS OVERVIEW */}
+      {activeTab === 'referrer_overview' && (
+        <div className="space-y-3.5">
+          {/* Summary KPI Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 space-y-0.5">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Referrers</span>
+              <span className="font-mono font-black text-xl text-amber-400">{referrerSummaries.length}</span>
+            </div>
+            <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 space-y-0.5">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Invited Users</span>
+              <span className="font-mono font-black text-xl text-white">{allDetailedReferrals.length}</span>
+            </div>
+            <div className="p-3 rounded-2xl bg-emerald-950/30 border border-emerald-500/30 space-y-0.5">
+              <span className="text-[10px] font-bold uppercase text-emerald-300 block">Deposited ✓</span>
+              <span className="font-mono font-black text-xl text-emerald-400">{totalDepositedCount}</span>
+            </div>
+            <div className="p-3 rounded-2xl bg-rose-950/30 border border-rose-500/30 space-y-0.5">
+              <span className="text-[10px] font-bold uppercase text-rose-300 block">Not Deposited ✗</span>
+              <span className="font-mono font-black text-xl text-rose-400">{totalNotDepositedCount}</span>
+            </div>
+            <div className="col-span-2 sm:col-span-1 p-3 rounded-2xl bg-slate-900 border border-amber-500/30 space-y-0.5">
+              <span className="text-[10px] font-bold uppercase text-amber-300 block">Deposit Volume</span>
+              <span className="font-mono font-black text-xl text-amber-400">
+                ₹{totalDepositVolume.toLocaleString('en-IN')}
+              </span>
+            </div>
+          </div>
+
+          {/* Search, Deposit Filter & View Mode Controls */}
+          <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={overviewSearch}
+                  onChange={(e) => setOverviewSearch(e.target.value)}
+                  placeholder="Search referrer/invited name, UID, phone, referral code..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <div className="flex bg-slate-950 border border-slate-800 rounded-xl p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setOverviewMode('by_referrer')}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition flex items-center gap-1 ${
+                    overviewMode === 'by_referrer'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>By Referrer (Kiske Kitne)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOverviewMode('all_referrals')}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition flex items-center gap-1 ${
+                    overviewMode === 'all_referrals'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>All Referrals ({filteredOverviewReferrals.length})</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: `All (${allDetailedReferrals.length})` },
+                    { id: 'deposited', label: `Deposited ✓ (${totalDepositedCount})` },
+                    { id: 'not_deposited', label: `Not Deposited ✗ (${totalNotDepositedCount})` }
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setDepositFilter(pill.id)}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold border transition ${
+                      depositFilter === pill.id
+                        ? pill.id === 'deposited'
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                          : pill.id === 'not_deposited'
+                          ? 'bg-rose-500 text-white border-rose-400'
+                          : 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-100'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+
+              {overviewMode === 'by_referrer' && filteredReferrerSummaries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandAllReferrers((prev) => !prev);
+                    setExpandedReferrerUid(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[10px] font-bold text-slate-300 hover:text-white transition"
+                >
+                  {expandAllReferrers ? 'Collapse All' : 'Expand All'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* VIEW A: BY REFERRER (Kiske Kitne Referrals) */}
+          {overviewMode === 'by_referrer' && (
+            <div className="space-y-2.5">
+              {filteredReferrerSummaries.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center text-xs text-slate-400">
+                  No referrers matched your search or deposit filter.
+                </div>
+              ) : (
+                filteredReferrerSummaries.map((summary) => {
+                  const isExpanded = expandAllReferrers || expandedReferrerUid === summary.referrerUid;
+                  const visibleChildren = 'visibleReferrals' in summary ? summary.visibleReferrals : summary.referrals;
+                  return (
+                    <div
+                      key={summary.referrerUid}
+                      className="rounded-2xl bg-slate-900/95 border border-slate-800 overflow-hidden shadow-lg"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (expandAllReferrers) {
+                            setExpandAllReferrers(false);
+                            setExpandedReferrerUid(null);
+                          } else {
+                            setExpandedReferrerUid(isExpanded ? null : summary.referrerUid);
+                          }
+                        }}
+                        className="w-full p-3.5 sm:p-4 text-left hover:bg-slate-800/40 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="mt-0.5 text-amber-400 shrink-0">
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-sm text-white truncate">
+                                {summary.referrerUsername}
+                              </span>
+                              <span className="font-mono text-[11px] text-amber-400">
+                                #{summary.referrerUid}
+                              </span>
+                              {summary.referrerCode && (
+                                <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[10px] text-sky-300">
+                                  Code: {summary.referrerCode}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                              {summary.referrerPhone ? `+91 ${summary.referrerPhone}` : 'No phone'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 sm:justify-end shrink-0">
+                          <span className="px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-black">
+                            Total: {summary.totalReferrals}
+                          </span>
+                          <span className="px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-black">
+                            Deposited ✓: {summary.depositedCount}
+                          </span>
+                          <span className="px-2.5 py-1 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-black">
+                            Not Dep ✗: {summary.notDepositedCount}
+                          </span>
+                          <span className="px-2.5 py-1 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono text-[11px] font-bold">
+                            Dep ₹{summary.totalDepositContribution.toLocaleString('en-IN')}
+                          </span>
+                          <span className="px-2.5 py-1 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-300 font-mono text-[11px] font-bold">
+                            Pend ₹{summary.pendingCommissionTotal.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="border-t border-slate-800 bg-slate-950/70 p-3 space-y-2">
+                          <div className="flex items-center justify-between text-[11px] text-slate-400 px-1">
+                            <span>
+                              Showing <strong className="text-white">{visibleChildren.length}</strong> invited player(s)
+                            </span>
+                            <span>
+                              Paid Commissions:{' '}
+                              <strong className="font-mono text-emerald-400">
+                                ₹{summary.paidCommissionTotal.toLocaleString('en-IN')}
+                              </strong>
+                            </span>
+                          </div>
+
+                          <div className="space-y-2">
+                            {visibleChildren.map((entry) => (
+                              <div
+                                key={`${entry.referrerUid}_${entry.referredUid}`}
+                                className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                              >
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-xs text-white">
+                                      {entry.referredUsername}
+                                    </span>
+                                    <span className="font-mono text-[10px] text-slate-400">
+                                      #{entry.referredUid}
+                                    </span>
+                                    {entry.referredPhone && (
+                                      <span className="font-mono text-[10px] text-slate-400">
+                                        +91 {entry.referredPhone}
+                                      </span>
+                                    )}
+                                    {renderDepositBadge(entry)}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
+                                    <span>Joined: {new Date(entry.registeredAt).toLocaleDateString('en-IN')}</span>
+                                    <span>Deposits: {entry.depositCount}</span>
+                                    <span>Turnover: ₹{entry.totalTurnover.toLocaleString('en-IN')}</span>
+                                    <span>
+                                      Days: {entry.qualifyingDaysCompleted}/{currentSettings.referralRequiredDays}
+                                    </span>
+                                    <span className="text-amber-300 font-semibold">
+                                      Pending Payout: ₹{entry.pendingCommissionTotal.toFixed(2)}
+                                    </span>
+                                    <span className="text-emerald-300 font-semibold">
+                                      Paid: ₹{entry.paidCommissionTotal.toFixed(2)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                                      entry.directBonusStatus === 'credited'
+                                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                        : entry.directBonusStatus === 'rejected'
+                                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                                        : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                    }`}
+                                  >
+                                    {entry.directBonusStatus.replace(/_/g, ' ')}
+                                  </span>
+
+                                  {entry.directBonusStatus !== 'credited' && entry.directBonusStatus !== 'rejected' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleReviewReferral(entry.referral.id, 'approve')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] flex items-center gap-1 transition"
+                                      >
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        <span>Credit ₹{entry.directBonusAmount}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleReviewReferral(entry.referral.id, 'reject')}
+                                        className="px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] flex items-center gap-1 transition"
+                                      >
+                                        <XCircle className="w-3 h-3" />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* VIEW B: ALL REFERRALS FLAT LIST */}
+          {overviewMode === 'all_referrals' && (
+            <div className="space-y-2.5">
+              {filteredOverviewReferrals.length === 0 ? (
+                <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center text-xs text-slate-400">
+                  No referrals found matching the selected filters.
+                </div>
+              ) : (
+                filteredOverviewReferrals.map((entry) => (
+                  <div
+                    key={`${entry.referrerUid}_${entry.referredUid}`}
+                    className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-amber-300">
+                          {entry.referrerUsername} (#{entry.referrerUid})
+                        </span>
+                        <span className="text-slate-500">&rarr;</span>
+                        <span className="font-bold text-white">
+                          {entry.referredUsername} (#{entry.referredUid})
+                        </span>
+                        {renderDepositBadge(entry)}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+                        <span>Phone: {entry.referredPhone ? `+91 ${entry.referredPhone}` : 'N/A'}</span>
+                        <span>Joined: {new Date(entry.registeredAt).toLocaleDateString('en-IN')}</span>
+                        <span>Turnover: ₹{entry.totalTurnover.toLocaleString('en-IN')}</span>
+                        <span>
+                          Days: {entry.qualifyingDaysCompleted}/{currentSettings.referralRequiredDays}
+                        </span>
+                        <span className="text-amber-300">
+                          Pending Payout: ₹{entry.pendingCommissionTotal.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border ${
+                          entry.directBonusStatus === 'credited'
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                            : entry.directBonusStatus === 'rejected'
+                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                            : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        {entry.directBonusStatus.replace(/_/g, ' ')}
+                      </span>
+                      {entry.directBonusStatus !== 'credited' && entry.directBonusStatus !== 'rejected' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleReviewReferral(entry.referral.id, 'approve')}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] flex items-center gap-1 transition"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Approve ₹{entry.directBonusAmount}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleReviewReferral(entry.referral.id, 'reject')}
+                            className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] flex items-center gap-1 transition"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Reject</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: REFERRAL LIST */}
       {activeTab === 'referral_list' && (
         <div className="space-y-3">
+          <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={overviewSearch}
+                onChange={(e) => setOverviewSearch(e.target.value)}
+                placeholder="Filter active referrals by user, UID, phone..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'deposited', label: 'Deposited ✓' },
+                  { id: 'not_deposited', label: 'Not Deposited ✗' }
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setDepositFilter(pill.id)}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                    depositFilter === pill.id
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {activeReferrals.length === 0 ? (
             <div className="p-10 rounded-2xl bg-slate-900/90 border border-slate-800 text-center text-slate-400 text-xs">
               No active or pending referral qualifications right now.
             </div>
           ) : (
-            activeReferrals.map((ref) => (
+            activeReferrals.map((entry) => (
               <div
-                key={ref.id}
+                key={entry.referral.id}
                 className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 shadow-xl space-y-3"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div>
                     <div className="text-xs font-bold text-slate-100">
-                      Referrer: <span className="font-mono text-amber-400">{ref.referrerUid}</span> ({ref.referrerUsername})
+                      Referrer: <span className="font-mono text-amber-400">{entry.referrerUid}</span> ({entry.referrerUsername})
                     </div>
-                    <div className="text-xs text-slate-300 mt-0.5">
-                      Referred User: <span className="font-mono font-bold text-slate-100">{ref.referredUid}</span> ({ref.referredUsername})
-                    </div>
-                    <div className="text-[11px] text-slate-400 mt-1 flex items-center space-x-2">
-                      <Clock className="w-3.5 h-3.5 text-amber-400" />
+                    <div className="text-xs text-slate-300 mt-0.5 flex flex-wrap items-center gap-2">
                       <span>
-                        Progress: {ref.qualifyingDaysCompleted}/{currentSettings.referralRequiredDays} Days (₹{ref.bonusAmount} Bonus)
+                        Referred User: <span className="font-mono font-bold text-slate-100">{entry.referredUid}</span> ({entry.referredUsername})
+                      </span>
+                      {renderDepositBadge(entry)}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center space-x-1">
+                        <Clock className="w-3.5 h-3.5 text-amber-400" />
+                        <span>
+                          Progress: {entry.qualifyingDaysCompleted}/{currentSettings.referralRequiredDays} Days (₹{entry.directBonusAmount} Bonus)
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center space-x-1 text-sky-300">
+                        <IndianRupee className="w-3 h-3" />
+                        <span>Turnover: ₹{entry.totalTurnover.toLocaleString('en-IN')}</span>
                       </span>
                     </div>
                   </div>
 
-                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase">
-                    {ref.status.replace(/_/g, ' ')}
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase self-start">
+                    {entry.directBonusStatus.replace(/_/g, ' ')}
                   </span>
                 </div>
 
                 <div className="flex gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => handleReviewReferral(ref.id, 'approve')}
+                    onClick={() => handleReviewReferral(entry.referral.id, 'approve')}
                     className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center space-x-1.5 transition"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Approve & Credit ₹{ref.bonusAmount}</span>
+                    <span>Approve & Credit ₹{entry.directBonusAmount}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleReviewReferral(ref.id, 'reject')}
+                    onClick={() => handleReviewReferral(entry.referral.id, 'reject')}
                     className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center space-x-1.5 transition"
                   >
                     <XCircle className="w-3.5 h-3.5" />
@@ -470,7 +1022,7 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
         </div>
       )}
 
-      {/* TAB 3: HISTORY */}
+      {/* TAB 4: HISTORY */}
       {activeTab === 'history' && (
         <div className="space-y-3">
           {historyReferrals.length === 0 ? (
@@ -478,27 +1030,30 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
               No settled referral bonus history yet.
             </div>
           ) : (
-            historyReferrals.map((ref) => (
+            historyReferrals.map((entry) => (
               <div
-                key={ref.id}
-                className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 shadow-xl flex items-center justify-between gap-3"
+                key={entry.referral.id}
+                className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div>
-                  <div className="text-xs font-bold text-slate-100">
-                    {ref.referrerUsername} ({ref.referrerUid}) &rarr; {ref.referredUsername} ({ref.referredUid})
+                <div className="space-y-1">
+                  <div className="text-xs font-bold text-slate-100 flex flex-wrap items-center gap-2">
+                    <span>
+                      {entry.referrerUsername} ({entry.referrerUid}) &rarr; {entry.referredUsername} ({entry.referredUid})
+                    </span>
+                    {renderDepositBadge(entry)}
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
-                    Bonus: ₹{ref.bonusAmount} · Days: {ref.qualifyingDaysCompleted}/{currentSettings.referralRequiredDays}
+                  <div className="text-[11px] text-slate-400">
+                    Direct Bonus: ₹{entry.directBonusAmount} · Days: {entry.qualifyingDaysCompleted}/{currentSettings.referralRequiredDays} · MLM Paid: ₹{entry.mlmClaimedCommission.toFixed(2)}
                   </div>
                 </div>
                 <span
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase ${
-                    ref.status === 'credited'
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase self-start sm:self-center ${
+                    entry.directBonusStatus === 'credited'
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                       : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
                   }`}
                 >
-                  {ref.status}
+                  {entry.directBonusStatus}
                 </span>
               </div>
             ))
@@ -508,3 +1063,4 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
     </div>
   );
 };
+

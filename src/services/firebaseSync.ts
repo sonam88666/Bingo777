@@ -1595,6 +1595,9 @@ class FirebaseSyncService {
     if (user.referredByCode || existing?.referredByCode) {
       userPayload.referredByCode = user.referredByCode || existing?.referredByCode;
     }
+    if (user.firstDepositApprovedAt || existing?.firstDepositApprovedAt) {
+      userPayload.firstDepositApprovedAt = user.firstDepositApprovedAt || existing?.firstDepositApprovedAt;
+    }
 
     // 1. Update safely in Firebase Realtime Database (/users/{uid}) using rtdbUpdate
     try {

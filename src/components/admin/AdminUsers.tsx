@@ -77,11 +77,12 @@ const formatDateTime = (ts?: number): string => {
 
 export const AdminUsers: React.FC<AdminUsersProps> = ({ adminId, masterToken }) => {
   const { showToast } = useToast();
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Real-time store + Firebase RTDB subscription
   useEffect(() => {
+    store.bindPendingReferrals();
     const unsubStore = store.subscribe(() => setTick((t) => t + 1));
     const unsubRtdb = rtdbOnValue(
       rtdbRef(rtdb, 'users'),
@@ -106,6 +107,32 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ adminId, masterToken }) 
       unsubRtdb();
     };
   }, []);
+
+  const referrerSummaryMap = useMemo(() => {
+    const map = new Map<string, { total: number; deposited: number; notDeposited: number; volume: number }>();
+    for (const s of store.getAdminReferrerSummaries()) {
+      map.set(s.referrerUid, {
+        total: s.totalReferrals,
+        deposited: s.depositedCount,
+        notDeposited: s.notDepositedCount,
+        volume: s.totalDepositContribution
+      });
+    }
+    return map;
+  }, [tick]);
+
+  const referredByMap = useMemo(() => {
+    const map = new Map<string, { referrerUsername: string; referrerUid: string; hasDeposited: boolean; totalDepositedAmount: number }>();
+    for (const entry of store.getAllReferralsDetailed()) {
+      map.set(entry.referredUid, {
+        referrerUsername: entry.referrerUsername,
+        referrerUid: entry.referrerUid,
+        hasDeposited: entry.hasDeposited,
+        totalDepositedAmount: entry.totalDepositedAmount
+      });
+    }
+    return map;
+  }, [tick]);
 
   // A. Search Bar
   const [searchTerm, setSearchTerm] = useState('');
@@ -1117,9 +1144,14 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ adminId, masterToken }) 
         const totalUserWithdrawals = getUserTotalWithdraw(selectedUser);
         const userTransactions = store.getTransactions(selectedUser.uid);
         const userBets = store.getLiveBets().filter((b) => b.uid === selectedUser.uid);
-        const userReferrals = store
-          .getReferrals()
-          .filter((r) => r.referrerUid === selectedUser.uid || r.referredUid === selectedUser.uid);
+        const userReferralEntries = store.getReferralHistoryForUser(selectedUser.uid, false);
+        const userReferrals = userReferralEntries;
+        const uplineRecord = store.getReferralByReferred(selectedUser.uid);
+        const uplineUser = selectedUser.referredBy
+          ? usersMap[selectedUser.referredBy]
+          : uplineRecord?.referrerUid
+          ? usersMap[uplineRecord.referrerUid]
+          : undefined;
         const devicesList = Object.values(selectedUser.devices || {});
         const selectedIsAdmin = isUserAdmin(selectedUser);
 
@@ -1613,24 +1645,104 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ adminId, masterToken }) 
                         ))
                       ))}
 
-                    {item.id === 'bonus' && (
-                      <div className="space-y-1.5 text-slate-700">
-                        <div className="flex justify-between p-2 rounded-lg bg-white border border-slate-200">
-                          <span>Referral Code:</span>
-                          <strong className="font-mono text-blue-600">
-                            {selectedUser.referralCode || 'N/A'}
-                          </strong>
+                    {item.id === 'bonus' && (() => {
+                      const depCount = userReferralEntries.filter((e) => e.hasDeposited).length;
+                      const notDepCount = userReferralEntries.length - depCount;
+                      const depVol = userReferralEntries.reduce((s, e) => s + (e.totalDepositedAmount || 0), 0);
+                      return (
+                        <div className="space-y-2 text-slate-700">
+                          <div className="flex justify-between p-2 rounded-lg bg-white border border-slate-200">
+                            <span>Referral Code:</span>
+                            <strong className="font-mono text-blue-600">
+                              {selectedUser.referralCode || 'N/A'}
+                            </strong>
+                          </div>
+                          <div className="flex justify-between p-2 rounded-lg bg-white border border-slate-200">
+                            <span>Referred By (Upline):</span>
+                            <strong className="font-mono text-slate-900">
+                              {uplineUser
+                                ? `${uplineUser.name || uplineUser.username} (#${uplineUser.uid})`
+                                : selectedUser.referredByCode
+                                ? `Code: ${selectedUser.referredByCode}`
+                                : 'Direct Signup'}
+                            </strong>
+                          </div>
+                          <div className="flex justify-between p-2 rounded-lg bg-white border border-slate-200">
+                            <span>Signup Bonus Claimed:</span>
+                            <strong>
+                              {selectedUser.signupBonusClaimed
+                                ? 'Yes'
+                                : `Pending (₹${selectedUser.signupBonusPending || 0})`}
+                            </strong>
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-1.5 pt-1">
+                            <div className="p-2 rounded-lg bg-white border border-slate-200 text-center">
+                              <div className="text-[10px] text-slate-500 font-bold">Invited</div>
+                              <div className="font-mono font-black text-slate-900">{userReferralEntries.length}</div>
+                            </div>
+                            <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-center">
+                              <div className="text-[10px] text-emerald-700 font-bold">Deposited ✓</div>
+                              <div className="font-mono font-black text-emerald-700">{depCount}</div>
+                            </div>
+                            <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-center">
+                              <div className="text-[10px] text-rose-700 font-bold">Not Dep ✗</div>
+                              <div className="font-mono font-black text-rose-700">{notDepCount}</div>
+                            </div>
+                            <div className="p-2 rounded-lg bg-blue-50 border border-blue-200 text-center">
+                              <div className="text-[10px] text-blue-700 font-bold">Volume</div>
+                              <div className="font-mono font-black text-blue-700">₹{depVol.toLocaleString('en-IN')}</div>
+                            </div>
+                          </div>
+
+                          {userReferralEntries.length === 0 ? (
+                            <div className="text-slate-400 py-2 text-center">
+                              This user has not invited any players yet.
+                            </div>
+                          ) : (
+                            <div className="space-y-1.5 pt-1">
+                              {userReferralEntries.map((entry) => (
+                                <div
+                                  key={entry.referredUid}
+                                  className="p-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-900 truncate">
+                                      {entry.referredUsername}{' '}
+                                      <span className="font-mono text-[10px] text-slate-500">
+                                        #{entry.referredUid}
+                                      </span>
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 font-mono">
+                                      +91 {entry.referredPhone || 'N/A'} · Joined{' '}
+                                      {new Date(entry.registeredAt).toLocaleDateString('en-IN')}
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-col items-end gap-0.5 shrink-0">
+                                    {entry.hasDeposited ? (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 border border-emerald-200">
+                                        Deposited ₹{entry.totalDepositedAmount.toLocaleString('en-IN')} ✓
+                                      </span>
+                                    ) : entry.pendingDepositAmount > 0 ? (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-700 border border-amber-200">
+                                        Reviewing ₹{entry.pendingDepositAmount.toLocaleString('en-IN')}
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
+                                        Not Deposited ✗
+                                      </span>
+                                    )}
+                                    <span className="text-[10px] text-slate-500">
+                                      Bonus: {entry.directBonusStatus.replace(/_/g, ' ')}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div className="flex justify-between p-2 rounded-lg bg-white border border-slate-200">
-                          <span>Signup Bonus Claimed:</span>
-                          <strong>
-                            {selectedUser.signupBonusClaimed
-                              ? 'Yes'
-                              : `Pending (₹${selectedUser.signupBonusPending || 0})`}
-                          </strong>
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {item.id === 'login' && (
                       <div className="space-y-1.5 text-slate-700">
@@ -2199,10 +2311,41 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ adminId, masterToken }) 
                         )}
                       </div>
 
-                      {/* Row Line 2: Phone, Password & Actual Login Device Name + View Devices Trigger */}
+                      {/* Row Line 2: Phone, Password & Actual Login Device Name + View Devices Trigger + Referral Badge */}
                       <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-400 mt-0.5">
                         <span className="text-slate-300 font-semibold">{u.phone}</span>
                         <span className="text-amber-300/90">🔑 {u.passwordHash || '—'}</span>
+                        {(() => {
+                          const refStats = referrerSummaryMap.get(u.uid);
+                          const invitedInfo = referredByMap.get(u.uid);
+                          return (
+                            <>
+                              {refStats && refStats.total > 0 && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-purple-500/15 border border-purple-500/30 text-purple-200 font-sans font-bold text-[9px]"
+                                  title={`Invited ${refStats.total} users | Deposited: ${refStats.deposited} | Not Deposited: ${refStats.notDeposited}`}
+                                >
+                                  Ref: {refStats.total} (✓{refStats.deposited}/✗{refStats.notDeposited})
+                                </span>
+                              )}
+                              {invitedInfo && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded border font-sans font-bold text-[9px] ${
+                                    invitedInfo.hasDeposited
+                                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                      : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                                  }`}
+                                  title={`Referred by ${invitedInfo.referrerUsername} (#${invitedInfo.referrerUid})`}
+                                >
+                                  By {invitedInfo.referrerUsername}:{' '}
+                                  {invitedInfo.hasDeposited
+                                    ? `Dep ₹${invitedInfo.totalDepositedAmount.toLocaleString('en-IN')} ✓`
+                                    : 'No Dep ✗'}
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={(e) => {
