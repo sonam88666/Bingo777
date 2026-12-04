@@ -38,7 +38,11 @@ export const TelegramFloatingWidget: React.FC = () => {
   });
 
   useEffect(() => {
+    let lastVer = store.getAdminSettingsVersion();
     const unsubStore = store.subscribe(() => {
+      const nextVer = store.getAdminSettingsVersion();
+      if (nextVer === lastVer) return;
+      lastVer = nextVer;
       const s = store.getAdminSettings();
       if (s.telegram_support) {
         setConfig(s.telegram_support);
@@ -92,22 +96,18 @@ export const TelegramFloatingWidget: React.FC = () => {
         aria-label={config.supportTitle}
         className="pointer-events-auto group relative flex items-center justify-center focus:outline-none"
       >
-        {/* Outer Subtle Pulse Halo */}
-        <span className="absolute -inset-1.5 rounded-full bg-gradient-to-tr from-sky-400 via-cyan-300 to-blue-600 opacity-55 blur-md group-hover:opacity-90 animate-pulse transition duration-300" />
-
-        {/* Expanding Ripple Ring */}
-        <span className="absolute inset-0 rounded-full border-2 border-sky-400/60 animate-ping opacity-30" />
+        {/* Subtle Static Halo (GPU-friendly) */}
+        <span className="absolute -inset-1 rounded-full bg-gradient-to-tr from-sky-400/35 via-cyan-300/25 to-blue-600/35 group-hover:opacity-90 transition duration-200" />
 
         {/* Hover Label Pill */}
-        <span className="mr-2.5 hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-slate-950/90 border border-sky-400/40 text-white text-[11px] font-black tracking-wide shadow-xl backdrop-blur-md opacity-0 translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-200">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+        <span className="mr-2.5 hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-slate-950/95 border border-sky-400/40 text-white text-[11px] font-black tracking-wide shadow-xl opacity-0 translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-200">
+          <span className="w-2 h-2 rounded-full bg-emerald-400" />
           <span>{config.buttonText || 'Chat on Telegram'}</span>
         </span>
 
         {/* 3D Glossy Telegram Sphere Button */}
         <div
-          className="relative w-14 h-14 rounded-full flex items-center justify-center transition-transform duration-300 group-hover:scale-110 group-active:scale-95 animate-bounce"
-          style={{ animationDuration: '3s' }}
+          className="relative w-14 h-14 rounded-full flex items-center justify-center transition-transform duration-200 group-hover:scale-110 group-active:scale-95"
         >
           {/* 3D Sphere Base with Multi-Stop Radial & Linear Gradients */}
           <div className="absolute inset-0 rounded-full bg-gradient-to-b from-sky-300 via-sky-500 to-blue-700 shadow-[0_10px_25px_-4px_rgba(14,165,233,0.75),inset_0_-4px_8px_rgba(3,105,161,0.9),inset_0_4px_8px_rgba(255,255,255,0.65)] border border-sky-200/50" />

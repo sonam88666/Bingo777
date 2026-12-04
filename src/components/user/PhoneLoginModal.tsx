@@ -179,10 +179,7 @@ export const PhoneLoginModal: React.FC<PhoneLoginModalProps> = ({
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
-  // Pull latest users and settings from RTDB on mount
-  useEffect(() => {
-    firebaseSync.pullUsersFromRtdb().catch(() => {});
-  }, []);
+  // Live /users listener in firebaseSync already streams accounts; avoid full pull spike on mount while typing.
 
   // Detect or retrieve client device record
   const getClientDevice = (): DeviceRecord => {
@@ -497,6 +494,7 @@ export const PhoneLoginModal: React.FC<PhoneLoginModalProps> = ({
           enteredRefCode,
           firebaseUser.uid
         );
+        const initialLinkedRef = store.getReferralByReferred(newUser.uid);
 
         await apiClient
           .registerUser({
@@ -505,6 +503,8 @@ export const PhoneLoginModal: React.FC<PhoneLoginModalProps> = ({
             username: newUser.username,
             referralCode: newUser.referralCode,
             referredBy: newUser.referredBy,
+            referredByCode: newUser.referredByCode || enteredRefCode,
+            referralRecord: initialLinkedRef,
             uid: newUser.uid,
             device
           })
@@ -524,11 +524,19 @@ export const PhoneLoginModal: React.FC<PhoneLoginModalProps> = ({
         const linkedRef = store.getAllReferrals().find((r) => r.referredUid === newUser.uid);
         if (linkedRef) {
           await firebaseSync.pushReferralToFirestore(linkedRef).catch(() => {});
+          if (!newUser.referredBy) {
+            newUser.referredBy = linkedRef.referrerUid;
+            await rtdbUpdate(rtdbRef(rtdb, `users/${newUser.uid}`), {
+              referredBy: linkedRef.referrerUid,
+              referredByCode: linkedRef.referralCode || enteredRefCode || null
+            }).catch(() => {});
+          }
           const referrerUser = store.getUser(linkedRef.referrerUid);
           if (referrerUser) {
+            const updatedRefCount = store.getUserReferrals(referrerUser.uid).length;
             await rtdbUpdate(rtdbRef(rtdb, `users/${referrerUser.uid}`), {
-              referralCount: referrerUser.referralCount || 1,
-              totalReferrals: referrerUser.totalReferrals || referrerUser.referralCount || 1
+              referralCount: updatedRefCount,
+              totalReferrals: updatedRefCount
             }).catch(() => {});
           }
         }
@@ -578,7 +586,7 @@ export const PhoneLoginModal: React.FC<PhoneLoginModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/98">
       <div className="w-full max-w-md bg-slate-900 border border-slate-700/80 rounded-3xl overflow-hidden shadow-2xl space-y-4 p-5 sm:p-6 relative">
         {/* Strictly hidden background reCAPTCHA container */}
         <div id="recaptcha-container" className="hidden pointer-events-none opacity-0 w-0 h-0 overflow-hidden" aria-hidden="true" />

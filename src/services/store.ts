@@ -948,6 +948,11 @@ class AuthoritativeStore {
   private activeMinesSessions: Record<string, MinesSession> = {};
 
   private listeners: Set<() => void> = new Set();
+  private aviatorListeners: Set<() => void> = new Set();
+  private adminSettingsVersion: number = 0;
+  private notifyScheduledTimer: ReturnType<typeof setTimeout> | null = null;
+  private ackResultsDirty: boolean = false;
+  private pollAviatorServerFn: (() => void) | null = null;
   private broadcastChannel: BroadcastChannel | null = null;
   private settlementNotices: Record<string, RoundSettlementNotice[]> = {};
   private settlementListeners: Set<(notice: RoundSettlementNotice) => void> = new Set();
@@ -1152,12 +1157,48 @@ class AuthoritativeStore {
     }
   }
 
-  public safeNotifyListeners(): void {
+  public getAdminSettingsVersion(): number {
+    return this.adminSettingsVersion;
+  }
+
+  public flushListenersNow(): void {
+    if (this.notifyScheduledTimer) {
+      clearTimeout(this.notifyScheduledTimer);
+      this.notifyScheduledTimer = null;
+    }
     this.listeners.forEach((fn) => {
       try {
         fn();
       } catch (err) {
         console.error('[Store] Listener execution error intercepted:', err);
+      }
+    });
+  }
+
+  public safeNotifyListeners(immediate: boolean = false): void {
+    if (immediate) {
+      this.flushListenersNow();
+      return;
+    }
+    if (this.notifyScheduledTimer) return;
+    this.notifyScheduledTimer = setTimeout(() => {
+      this.notifyScheduledTimer = null;
+      this.listeners.forEach((fn) => {
+        try {
+          fn();
+        } catch (err) {
+          console.error('[Store] Listener execution error intercepted:', err);
+        }
+      });
+    }, 40);
+  }
+
+  private notifyAviatorListeners(): void {
+    this.aviatorListeners.forEach((fn) => {
+      try {
+        fn();
+      } catch (err) {
+        console.error('[Store] Aviator listener execution error intercepted:', err);
       }
     });
   }
@@ -2025,6 +2066,16 @@ class AuthoritativeStore {
     };
   }
 
+  public subscribeAviator(listener: () => void): () => void {
+    this.aviatorListeners.add(listener);
+    if (this.aviatorListeners.size === 1 && this.pollAviatorServerFn) {
+      this.pollAviatorServerFn();
+    }
+    return () => {
+      this.aviatorListeners.delete(listener);
+    };
+  }
+
   public subscribeSettlement(listener: (notice: RoundSettlementNotice) => void): () => void {
     this.settlementListeners.add(listener);
     return () => {
@@ -2141,7 +2192,10 @@ class AuthoritativeStore {
       if (this.auditLogs && this.auditLogs.length > 250) {
         this.auditLogs = this.auditLogs.slice(0, 250);
       }
-      safeStorage.setItem('bingo777_ack_results', JSON.stringify(Array.from(this.acknowledgedResultIds)));
+      if (this.ackResultsDirty) {
+        safeStorage.setItem('bingo777_ack_results', JSON.stringify(Array.from(this.acknowledgedResultIds)));
+        this.ackResultsDirty = false;
+      }
     } catch {}
   }
 
@@ -2197,8 +2251,16 @@ class AuthoritativeStore {
       );
       if (matchesByUid || matchesByCode) {
         seenReferredUids.add(u.uid);
+        const refId = `ref_${referrerUid}_${u.uid}`;
+        const hasCreditedTx = this.transactions.some(
+          (t) =>
+            t.uid === referrerUid &&
+            t.type === 'referral_bonus' &&
+            (t.referenceId === refId || t.metadata?.referralId === refId) &&
+            t.status === 'completed'
+        );
         extras.push({
-          id: `ref_${referrerUid}_${u.uid}`,
+          id: refId,
           referrerUid,
           referrerUsername: referrer?.username || `Player_${referrerUid.slice(-4)}`,
           referredUid: u.uid,
@@ -2209,7 +2271,7 @@ class AuthoritativeStore {
           firstDepositApprovedAt: u.firstDepositApprovedAt,
           qualifyingDaysCompleted: 0,
           dailyTurnover: {},
-          status: u.firstDepositApprovedAt ? 'activity_in_progress' : 'pending_deposit',
+          status: hasCreditedTx ? 'credited' : u.firstDepositApprovedAt ? 'eligible' : 'pending_deposit',
           bonusAmount: this.adminSettings.referralBonusAmount ?? 120
         });
       }
@@ -2287,8 +2349,19 @@ class AuthoritativeStore {
     const totalTurnover = Math.round(Math.max(refTurnover, userTurnover) * 100) / 100;
 
     const directBonusAmount = Number(ref.bonusAmount) || (this.adminSettings.referralBonusAmount ?? 120);
+    const hasCreditedTx = this.transactions.some(
+      (t) =>
+        t.uid === ref.referrerUid &&
+        t.type === 'referral_bonus' &&
+        (t.referenceId === ref.id || t.metadata?.referralId === ref.id) &&
+        t.status === 'completed'
+    );
     const effectiveDirectStatus: ReferralRecord['status'] =
-      hasDeposited && ref.status === 'pending_deposit' ? 'activity_in_progress' : ref.status;
+      ref.status === 'credited' || hasCreditedTx
+        ? 'credited'
+        : hasDeposited && ref.status === 'pending_deposit'
+        ? 'eligible'
+        : ref.status;
 
     const creditedDirectBonus = tier === 1 && effectiveDirectStatus === 'credited' ? directBonusAmount : 0;
     const pendingDirectBonus =
@@ -2440,8 +2513,16 @@ class AuthoritativeStore {
           (cleanDigits.length === 10 ? byPhone.get(cleanDigits) : undefined);
       }
       if (referrer && referrer.uid !== u.uid) {
+        const refId = `ref_${referrer.uid}_${u.uid}`;
+        const hasCreditedTx = this.transactions.some(
+          (t) =>
+            t.uid === referrer.uid &&
+            t.type === 'referral_bonus' &&
+            (t.referenceId === refId || t.metadata?.referralId === refId) &&
+            t.status === 'completed'
+        );
         byReferred.set(u.uid, {
-          id: `ref_${referrer.uid}_${u.uid}`,
+          id: refId,
           referrerUid: referrer.uid,
           referrerUsername: referrer.username || referrer.name || `Player_${referrer.uid.slice(-4)}`,
           referredUid: u.uid,
@@ -2452,7 +2533,7 @@ class AuthoritativeStore {
           firstDepositApprovedAt: u.firstDepositApprovedAt,
           qualifyingDaysCompleted: 0,
           dailyTurnover: {},
-          status: u.firstDepositApprovedAt ? 'activity_in_progress' : 'pending_deposit',
+          status: hasCreditedTx ? 'credited' : u.firstDepositApprovedAt ? 'eligible' : 'pending_deposit',
           bonusAmount: this.adminSettings.referralBonusAmount ?? 120
         });
       }
@@ -3143,12 +3224,9 @@ class AuthoritativeStore {
     return { success: true, user, adminCount: this.getAdminUsers().length };
   }
 
-  public isFeatureEnabled(featureId: string): boolean {
-    if (this.isMaintenanceActiveForUser() && featureId !== 'live_support') return false;
+  public isGameModuleActive(featureId: string): boolean {
     const s = this.adminSettings;
-
-    // Unified /admin_settings Master Game Switchboard checks
-    const gameIds = ['wingo', 'wingo_30s', 'wingo_1min', 'wingo_3min', 'aviator', 'k3_dice', 'trx_wingo', 'wheel', 'ludo', 'quiz_battle', 'dragon_tiger'];
+    const gameIds = ['wingo', 'wingo_30s', 'wingo_1min', 'wingo_3min', 'aviator', 'k3_dice', 'trx_wingo', 'wheel', 'ludo', 'quiz_battle', 'dragon_tiger', 'seven_up'];
     if (gameIds.includes(featureId) && s.allGamesEnabled === false) return false;
     if ((featureId === 'wingo' || featureId.startsWith('wingo_')) && s.wingoEnabled === false) return false;
     if (featureId === 'wingo_30s' && s.featureWinGo30s === false) return false;
@@ -3161,6 +3239,23 @@ class AuthoritativeStore {
     if (featureId === 'dragon_tiger' && s.dragonTigerEnabled === false) return false;
     if (featureId === 'quiz_battle' && s.liveQuizEnabled === false) return false;
     if (featureId === 'wheel' && s.wheelEnabled === false) return false;
+
+    const mod = this.featureModules[featureId];
+    if (mod) {
+      return mod.enabled && mod.status === 'active';
+    }
+    return true;
+  }
+
+  public isFeatureEnabled(featureId: string): boolean {
+    if (this.isMaintenanceActiveForUser() && featureId !== 'live_support') return false;
+    const s = this.adminSettings;
+
+    // Unified /admin_settings Master Game Switchboard checks
+    const gameIds = ['wingo', 'wingo_30s', 'wingo_1min', 'wingo_3min', 'aviator', 'k3_dice', 'trx_wingo', 'wheel', 'ludo', 'quiz_battle', 'dragon_tiger', 'seven_up'];
+    if (gameIds.includes(featureId)) {
+      return this.isGameModuleActive(featureId);
+    }
 
     // Unified /admin_settings Core Feature checks
     if (featureId === 'user_signup' && s.allowUserSignup === false) return false;
@@ -4595,9 +4690,20 @@ class AuthoritativeStore {
 
   private lastAviatorRtdbMirrorAt: number = 0;
 
+  private hasActiveAviatorBets(): boolean {
+    const bets = this.aviatorCurrentRound?.bets;
+    if (!bets) return false;
+    for (const k in bets) {
+      const b = bets[k];
+      if (b && b.status === 'in_flight') return true;
+    }
+    return false;
+  }
+
   private mirrorAviatorRoundToRtdb(force: boolean = false) {
+    if (!force && this.aviatorListeners.size === 0) return;
     const now = Date.now();
-    if (!force && now - this.lastAviatorRtdbMirrorAt < 350) return;
+    if (!force && now - this.lastAviatorRtdbMirrorAt < 450) return;
     this.lastAviatorRtdbMirrorAt = now;
     const round = this.aviatorCurrentRound;
     if (!round) return;
@@ -4713,6 +4819,7 @@ class AuthoritativeStore {
 
     const pollServerState = async () => {
       if (this.isSyncingAviator) return;
+      if (this.aviatorListeners.size === 0 && !this.hasActiveAviatorBets()) return;
       this.isSyncingAviator = true;
       try {
         const res = await fetch('/api/aviator/state');
@@ -4732,16 +4839,19 @@ class AuthoritativeStore {
         this.isSyncingAviator = false;
       }
     };
-    pollServerState();
-    this.aviatorSyncTimer = setInterval(pollServerState, 120);
+    this.pollAviatorServerFn = () => {
+      pollServerState();
+    };
+    this.aviatorSyncTimer = setInterval(pollServerState, 250);
     if (!this.aviatorLocalTickTimer) {
-      this.aviatorLocalTickTimer = setInterval(() => this.tickLocalAviatorFallback(), 60);
+      this.aviatorLocalTickTimer = setInterval(() => this.tickLocalAviatorFallback(), 100);
     }
   }
 
   private tickLocalAviatorFallback() {
+    if (this.aviatorListeners.size === 0 && !this.hasActiveAviatorBets()) return;
     const now = Date.now();
-    const serverFresh = now - this.lastAviatorServerSyncAt < 550;
+    const serverFresh = now - this.lastAviatorServerSyncAt < 700;
     const round = this.aviatorCurrentRound;
     if (!round) return;
 
@@ -4791,7 +4901,7 @@ class AuthoritativeStore {
           round.crashTime = now;
         }
         this.mirrorAviatorRoundToRtdb(true);
-        this.safeNotifyListeners();
+        this.notifyAviatorListeners();
       }
       return;
     }
@@ -4852,7 +4962,7 @@ class AuthoritativeStore {
         };
         this.aviatorLiveMultiplier = 1.00;
         this.mirrorAviatorRoundToRtdb(true);
-        this.safeNotifyListeners();
+        this.notifyAviatorListeners();
       }
     }
   }
@@ -4973,6 +5083,7 @@ class AuthoritativeStore {
     }
 
     // Check if any local user in-flight bets were auto-cashed out on the server or crashed
+    let anyBetSettled = false;
     Object.values(mergedBets).forEach((bet) => {
       if (
         bet.status === 'cashed_out' &&
@@ -4982,6 +5093,7 @@ class AuthoritativeStore {
       ) {
         this.aviatorCashedOutBetIds.add(bet.id);
         this.aviatorTotalPaidOut += bet.payout;
+        anyBetSettled = true;
         const user = this.users[bet.uid];
         if (user) {
           user.totalWonAmount += bet.payout;
@@ -5005,6 +5117,7 @@ class AuthoritativeStore {
       Object.values(mergedBets).forEach((bet) => {
         if (bet.status !== 'cashed_out' && !this.aviatorCashedOutBetIds.has(bet.id)) {
           bet.status = 'crashed';
+          anyBetSettled = true;
           const user = this.users[bet.uid];
           if (user) {
             user.totalLostAmount += bet.amount;
@@ -5024,7 +5137,10 @@ class AuthoritativeStore {
       }
     }
 
-    this.safeNotifyListeners();
+    this.notifyAviatorListeners();
+    if (anyBetSettled) {
+      this.safeNotifyListeners();
+    }
   }
 
   public getAviatorLiveMultiplier(): number {
@@ -6281,18 +6397,15 @@ class AuthoritativeStore {
       }
     }
 
-    // If referred by a valid user, create referral record in /referrals and increment referrer's referralCount + totalReferrals
+    // If referred by a valid user, create referral record in /referrals and update referrer's referralCount + totalReferrals immediately
     let createdRefRecord: ReferralRecord | undefined;
     if (referredByUid) {
       const referrer = this.users[referredByUid];
       if (referrer) {
-        const nextCount = (referrer.referralCount || referrer.totalReferrals || 0) + 1;
-        referrer.referralCount = nextCount;
-        referrer.totalReferrals = nextCount;
         createdRefRecord = {
           id: `ref_${referrer.uid}_${uid}`,
           referrerUid: referrer.uid,
-          referrerUsername: referrer.username,
+          referrerUsername: referrer.username || referrer.name || `Player_${referrer.uid.slice(-4)}`,
           referredUid: uid,
           referredUsername: username,
           referredPhone: cleanPhone,
@@ -6309,6 +6422,10 @@ class AuthoritativeStore {
         } else {
           this.referrals.unshift(createdRefRecord);
         }
+        const nextCount = this.getUserReferrals(referrer.uid).length;
+        referrer.referralCount = nextCount;
+        referrer.totalReferrals = nextCount;
+        this.savePermanentUsersRegistry();
         if (this.onUserSaved) {
           try { this.onUserSaved(referrer); } catch (e) { console.warn('onUserSaved referrer error:', e); }
         }
@@ -7150,33 +7267,82 @@ class AuthoritativeStore {
       if (u.referredBy && u.referredBy !== u.uid) {
         const referrer = this.users[u.referredBy];
         if (referrer && !existingReferredSet.has(u.uid)) {
+          const refId = `ref_${referrer.uid}_${u.uid}`;
+          const alreadyCreditedTx = this.transactions.find(
+            (t) =>
+              t.uid === referrer.uid &&
+              t.type === 'referral_bonus' &&
+              (t.referenceId === refId || t.metadata?.referralId === refId) &&
+              t.status === 'completed'
+          );
+          const approvedDeps = this.getDepositsForUser(u.uid, u.phone).filter((d) => d.status === 'approved');
+          const firstDepAmount =
+            approvedDeps.length > 0
+              ? Number(approvedDeps[approvedDeps.length - 1]?.amount || 0)
+              : Number(u.totalDeposited || u.totalDeposit || 0);
+          const firstDepAt =
+            u.firstDepositApprovedAt ||
+            (approvedDeps.length > 0 ? approvedDeps[approvedDeps.length - 1]?.reviewedAt || approvedDeps[approvedDeps.length - 1]?.submittedAt : undefined);
+
           const newRef: ReferralRecord = {
-            id: `ref_${referrer.uid}_${u.uid}`,
+            id: refId,
             referrerUid: referrer.uid,
-            referrerUsername: referrer.username,
+            referrerUsername: referrer.username || referrer.name || `Player_${referrer.uid.slice(-4)}`,
             referredUid: u.uid,
-            referredUsername: u.username,
+            referredUsername: u.username || u.name || `Player_${u.uid.slice(-4)}`,
             referredPhone: u.phone,
             referralCode: u.referredByCode || referrer.referralCode,
             registeredAt: u.createdAt || Date.now(),
             qualifyingDaysCompleted: 0,
             dailyTurnover: {},
-            status: u.firstDepositApprovedAt ? 'activity_in_progress' : 'pending_deposit',
-            firstDepositApprovedAt: u.firstDepositApprovedAt,
-            bonusAmount: this.adminSettings.referralBonusAmount || 120
+            status: alreadyCreditedTx ? 'credited' : 'pending_deposit',
+            creditedAt: alreadyCreditedTx?.timestamp,
+            transactionId: alreadyCreditedTx?.id,
+            firstDepositApprovedAt: firstDepAt,
+            firstDepositAmount: firstDepAmount > 0 ? firstDepAmount : undefined,
+            bonusAmount: this.adminSettings.referralBonusAmount ?? 120
           };
           this.referrals.unshift(newRef);
           existingReferredSet.add(u.uid);
-          const nextCount = this.referrals.filter((r) => r.referrerUid === referrer.uid).length;
+          const nextCount = this.getUserReferrals(referrer.uid).length;
           referrer.referralCount = nextCount;
           referrer.totalReferrals = nextCount;
           changed = true;
-          if (this.onReferralSaved) {
-            try { this.onReferralSaved(newRef); } catch {}
+
+          // If the newly linked referred user already completed their first approved deposit, credit referrer automatically
+          if (!alreadyCreditedTx && (firstDepAt || approvedDeps.length > 0)) {
+            this.creditReferralOnFirstDeposit(newRef, firstDepAmount, firstDepAt || Date.now(), 'SYSTEM_REFERRAL_SYNC');
+          } else {
+            if (this.onReferralSaved) {
+              try { this.onReferralSaved(newRef); } catch {}
+            }
+            if (this.onUserSaved) {
+              try { this.onUserSaved(referrer); } catch {}
+            }
           }
-          if (this.onUserSaved) {
-            try { this.onUserSaved(referrer); } catch {}
-          }
+        }
+      }
+    }
+
+    // Reconcile any uncredited referrals whose referred user already has an approved deposit
+    for (const ref of this.referrals) {
+      if (!ref || ref.status === 'credited' || ref.status === 'rejected') continue;
+      const referredUser = this.users[ref.referredUid];
+      const approvedDeps = this.getDepositsForUser(ref.referredUid, ref.referredPhone || referredUser?.phone).filter(
+        (d) => d.status === 'approved'
+      );
+      if (approvedDeps.length > 0 || ref.firstDepositApprovedAt || referredUser?.firstDepositApprovedAt) {
+        const amt =
+          ref.firstDepositAmount ||
+          (approvedDeps.length > 0 ? Number(approvedDeps[approvedDeps.length - 1]?.amount || 0) : Number(referredUser?.totalDeposited || referredUser?.totalDeposit || 0));
+        const at =
+          ref.firstDepositApprovedAt ||
+          referredUser?.firstDepositApprovedAt ||
+          approvedDeps[0]?.reviewedAt ||
+          approvedDeps[0]?.submittedAt ||
+          Date.now();
+        if (this.creditReferralOnFirstDeposit(ref, amt, at, 'SYSTEM_FIRST_DEPOSIT_RECONCILE')) {
+          changed = true;
         }
       }
     }
@@ -7439,13 +7605,16 @@ class AuthoritativeStore {
     if (s.featureModulesMap && typeof s.featureModulesMap === 'object') {
       Object.entries(s.featureModulesMap).forEach(([fid, mod]) => {
         if (mod && typeof mod === 'object') {
-          this.featureModules[fid] = { ...(this.featureModules[fid] || {}), ...mod };
+          this.featureModules[fid] = { ...(INITIAL_FEATURE_MODULES[fid] || {}), ...(this.featureModules[fid] || {}), ...mod };
         }
       });
     }
 
     const syncMod = (fid: string, enabled?: boolean) => {
       if (enabled === undefined) return;
+      if (!this.featureModules[fid] && INITIAL_FEATURE_MODULES[fid]) {
+        this.featureModules[fid] = { ...INITIAL_FEATURE_MODULES[fid] };
+      }
       if (this.featureModules[fid]) {
         this.featureModules[fid].enabled = enabled;
         this.featureModules[fid].visibleInUserApp = enabled;
@@ -7455,14 +7624,35 @@ class AuthoritativeStore {
 
     if (s.allGamesEnabled === false) {
       ['wingo', 'wingo_30s', 'wingo_1min', 'wingo_3min', 'aviator', 'k3_dice', 'trx_wingo', 'wheel', 'ludo', 'quiz_battle', 'dragon_tiger'].forEach((gid) => syncMod(gid, false));
+      this.aviatorEngineConfig.enabled = false;
+      this.aviatorEngineConfig.gameEnabled = false;
+      this.aviatorEngineConfig.paused = true;
     } else {
       syncMod('wingo', s.wingoEnabled);
       syncMod('wingo_30s', s.wingoEnabled === false ? false : s.featureWinGo30s);
       syncMod('wingo_1min', s.wingoEnabled === false ? false : s.featureWinGo1min);
       syncMod('wingo_3min', s.wingoEnabled === false ? false : s.featureWinGo3min);
-      syncMod('aviator', s.aviatorEnabled !== undefined ? s.aviatorEnabled : s.featureAviator);
-      syncMod('k3_dice', s.k3Enabled !== undefined ? s.k3Enabled : s.featureK3Dice);
-      syncMod('trx_wingo', s.trxEnabled !== undefined ? s.trxEnabled : s.featureTrxWinGo);
+      const effectiveAviator = s.aviatorEnabled !== undefined ? s.aviatorEnabled : s.featureAviator;
+      if (effectiveAviator !== undefined) {
+        s.aviatorEnabled = effectiveAviator;
+        s.featureAviator = effectiveAviator;
+        this.aviatorEngineConfig.enabled = effectiveAviator;
+        this.aviatorEngineConfig.gameEnabled = effectiveAviator;
+        this.aviatorEngineConfig.paused = !effectiveAviator;
+      }
+      syncMod('aviator', effectiveAviator);
+      const effectiveK3 = s.k3Enabled !== undefined ? s.k3Enabled : s.featureK3Dice;
+      if (effectiveK3 !== undefined) {
+        s.k3Enabled = effectiveK3;
+        s.featureK3Dice = effectiveK3;
+      }
+      syncMod('k3_dice', effectiveK3);
+      const effectiveTrx = s.trxEnabled !== undefined ? s.trxEnabled : s.featureTrxWinGo;
+      if (effectiveTrx !== undefined) {
+        s.trxEnabled = effectiveTrx;
+        s.featureTrxWinGo = effectiveTrx;
+      }
+      syncMod('trx_wingo', effectiveTrx);
       syncMod('ludo', s.ludoEnabled);
       syncMod('dragon_tiger', s.dragonTigerEnabled);
       syncMod('quiz_battle', s.liveQuizEnabled);
@@ -7509,15 +7699,28 @@ class AuthoritativeStore {
       });
     }
 
+    this.adminSettingsVersion += 1;
     this.saveToStorage();
     this.safeNotifyListeners();
   }
 
   public ingestCloudUsersBatch(usersData: Array<Partial<UserRecord> & { uid: string }>) {
     if (!Array.isArray(usersData) || usersData.length === 0) return;
+    let anyChanged = false;
     for (const uData of usersData) {
-      this.upsertUserFromFirestoreInternal(uData);
+      const prev = this.users[uData.uid];
+      const prevSig = prev
+        ? `${prev.balance}|${prev.status}|${prev.isBanned}|${prev.isAdmin}|${prev.role}|${prev.referralCount}|${prev.totalDeposit}|${prev.totalWithdraw}|${prev.name}|${prev.phone}|${prev.referredBy}|${prev.referredByCode}|${prev.updatedAt}`
+        : null;
+      const next = this.upsertUserFromFirestoreInternal(uData);
+      if (next) {
+        const nextSig = `${next.balance}|${next.status}|${next.isBanned}|${next.isAdmin}|${next.role}|${next.referralCount}|${next.totalDeposit}|${next.totalWithdraw}|${next.name}|${next.phone}|${next.referredBy}|${next.referredByCode}|${next.updatedAt}`;
+        if (prevSig !== nextSig) {
+          anyChanged = true;
+        }
+      }
     }
+    if (!anyChanged) return;
     this.bindPendingReferrals();
     this.savePermanentUsersRegistry();
     this.saveToStorage();
@@ -7842,6 +8045,109 @@ class AuthoritativeStore {
     return { success: true, record: newDep };
   }
 
+  private creditReferralOnFirstDeposit(
+    ref: ReferralRecord,
+    depositAmount: number,
+    approvedAt: number,
+    actorId: string
+  ): boolean {
+    if (!ref || ref.status === 'credited' || ref.status === 'rejected') return false;
+    if (!ref.referrerUid || !ref.referredUid || ref.referrerUid === ref.referredUid) return false;
+
+    const refEnabled = this.isFeatureEnabled('referrals') && this.adminSettings.featureReferrals !== false;
+    if (!refEnabled) return false;
+
+    // Duplicate transaction guard: ensure we never double-credit referral bonus for the same referral
+    const existingTx = this.transactions.find(
+      (t) =>
+        t.uid === ref.referrerUid &&
+        t.type === 'referral_bonus' &&
+        (t.referenceId === ref.id || t.metadata?.referralId === ref.id) &&
+        t.status === 'completed'
+    );
+    if (existingTx) {
+      ref.status = 'credited';
+      ref.creditedAt = ref.creditedAt || existingTx.timestamp || Date.now();
+      ref.transactionId = ref.transactionId || existingTx.id;
+      ref.firstDepositApprovedAt = ref.firstDepositApprovedAt || approvedAt || Date.now();
+      ref.firstDepositAmount = ref.firstDepositAmount || depositAmount;
+      if (this.onReferralSaved) {
+        try { this.onReferralSaved(ref); } catch {}
+      }
+      return false;
+    }
+
+    const referrer = this.users[ref.referrerUid];
+    if (!referrer) return false;
+
+    const rewardAmt = Math.max(0, Number(ref.bonusAmount ?? this.adminSettings.referralBonusAmount ?? 120));
+    ref.firstDepositApprovedAt = ref.firstDepositApprovedAt || approvedAt || Date.now();
+    if (!ref.firstDepositAmount && depositAmount > 0) {
+      ref.firstDepositAmount = depositAmount;
+    }
+
+    if (rewardAmt <= 0) {
+      ref.status = 'eligible';
+      if (this.onReferralSaved) {
+        try { this.onReferralSaved(ref); } catch {}
+      }
+      return false;
+    }
+
+    const tx = this.executeWalletTransaction({
+      uid: ref.referrerUid,
+      type: 'referral_bonus',
+      category: 'credit',
+      amount: rewardAmt,
+      referenceId: ref.id,
+      description: `₹${rewardAmt} Referral Bonus (${ref.referredUsername} completed 1st deposit)`,
+      status: 'completed',
+      metadata: {
+        referralId: ref.id,
+        referredUid: ref.referredUid,
+        depositAmount,
+        approvedBy: actorId
+      }
+    });
+
+    if (!tx.success) return false;
+
+    ref.status = 'credited';
+    ref.creditedAt = Date.now();
+    ref.transactionId = tx.transaction?.id;
+    ref.bonusAmount = rewardAmt;
+
+    if (this.onUserSaved) {
+      try { this.onUserSaved(referrer); } catch (e) { console.warn('onUserSaved referrer reward error:', e); }
+    }
+    if (this.onReferralSaved) {
+      try { this.onReferralSaved(ref); } catch (e) { console.warn('onReferralSaved error:', e); }
+    }
+
+    this.addUserNotification({
+      uid: ref.referrerUid,
+      type: 'mlm_commission',
+      title: `🎉 ₹${rewardAmt} Referral Bonus Credited!`,
+      message: `${ref.referredUsername} completed their 1st deposit${depositAmount > 0 ? ` (₹${depositAmount.toLocaleString('en-IN')})` : ''}. ₹${rewardAmt} has been added to your wallet!`,
+      statusBadge: 'approved',
+      referenceId: ref.id,
+      amount: rewardAmt,
+      actionTarget: 'referral'
+    });
+
+    this.logAudit({
+      actor: actorId,
+      category: 'FINANCIAL',
+      action: 'REFERRAL_FIRST_DEPOSIT_BONUS_CREDITED',
+      details: `Auto-credited ₹${rewardAmt} referral bonus to ${ref.referrerUsername} (${ref.referrerUid}) upon ${ref.referredUsername}'s (${ref.referredUid}) 1st approved deposit.`,
+      targetUser: ref.referrerUid,
+      affectedRecordId: ref.id,
+      outcome: 'SUCCESS'
+    });
+
+    return true;
+  }
+
   public approveDeposit(depositId: string, adminId: string, customInrCreditAmount?: number): boolean {
     const dep = this.deposits.find((d) => d.id === depositId);
     if (!dep || dep.status !== 'pending') return false;
@@ -7992,22 +8298,11 @@ class AuthoritativeStore {
     }
 
     this.bindPendingReferrals();
-    const refEnabled = this.isFeatureEnabled('referrals') && this.adminSettings.featureReferrals !== false;
-    const ref = this.referrals.find((r) => r.referredUid === dep.uid && r.status === 'pending_deposit');
-    if (ref && refEnabled) {
-      ref.status = 'activity_in_progress';
-      ref.firstDepositApprovedAt = ref.firstDepositApprovedAt || Date.now();
-      ref.firstDepositAmount = ref.firstDepositAmount || dep.amount;
-      if (this.onReferralSaved) {
-        try { this.onReferralSaved(ref); } catch (e) { console.warn('onReferralSaved error:', e); }
-      }
-      this.logAudit({
-        actor: adminId,
-        category: 'FINANCIAL',
-        action: 'REFERRAL_10DAY_ACTIVATED',
-        details: `10-day betting countdown initiated for referee ${ref.referredUsername} (Referrer: ${ref.referrerUsername}).`,
-        targetUser: ref.referrerUid
-      });
+    const ref = this.referrals.find(
+      (r) => r.referredUid === dep.uid && r.status !== 'credited' && r.status !== 'rejected'
+    );
+    if (ref) {
+      this.creditReferralOnFirstDeposit(ref, dep.amount, dep.reviewedAt || Date.now(), adminId);
     }
 
     if (this.onUserSaved) {
@@ -9377,25 +9672,38 @@ class AuthoritativeStore {
       return { success: false, error: 'Self-referrals are prohibited' };
     }
 
-    if (!ref.firstDepositApprovedAt) {
-      return { success: false, error: 'Referred user has not made an approved first deposit' };
-    }
-
-    if (ref.qualifyingDaysCompleted < this.adminSettings.referralRequiredDays) {
+    const referredUser = this.users[ref.referredUid];
+    const approvedDeps = this.getDepositsForUser(ref.referredUid, ref.referredPhone || referredUser?.phone).filter(
+      (d) => d.status === 'approved'
+    );
+    const hasFirstDep = Boolean(ref.firstDepositApprovedAt || referredUser?.firstDepositApprovedAt || approvedDeps.length > 0);
+    if (!hasFirstDep) {
       return {
         success: false,
-        error: `Requires ${this.adminSettings.referralRequiredDays} qualifying betting days (Current: ${ref.qualifyingDaysCompleted}/${this.adminSettings.referralRequiredDays})`
+        error: `Referral bonus (₹${ref.bonusAmount}) will be credited automatically as soon as ${ref.referredUsername} completes their 1st approved deposit.`
       };
     }
 
-    ref.status = 'eligible';
-    if (this.onReferralSaved) {
-      try { this.onReferralSaved(ref); } catch (e) { console.warn('onReferralSaved error:', e); }
+    const depAmt =
+      ref.firstDepositAmount ||
+      (approvedDeps.length > 0 ? Number(approvedDeps[approvedDeps.length - 1]?.amount || 0) : 0);
+    const depAt =
+      ref.firstDepositApprovedAt ||
+      referredUser?.firstDepositApprovedAt ||
+      approvedDeps[0]?.reviewedAt ||
+      Date.now();
+
+    const credited = this.creditReferralOnFirstDeposit(ref, depAmt, depAt, callerUid || ref.referrerUid);
+    const updatedRef = this.referrals.find((r) => r.id === referralId);
+    if (credited || updatedRef?.status === 'credited') {
+      this.saveToStorage();
+      this.notify();
+      return { success: true };
     }
-    this.notify();
+
     return {
       success: false,
-      error: 'Referral bonus is eligible and awaiting Master Admin approval before wallet credit.'
+      error: 'Could not credit referral bonus right now. Please contact support if deposit is approved.'
     };
   }
 
@@ -9516,19 +9824,55 @@ class AuthoritativeStore {
     adminId: string,
     reason: string = 'Real-time feature state update'
   ): { success: boolean; error?: string; module?: FeatureModule } {
+    if (!this.featureModules[featureId] && INITIAL_FEATURE_MODULES[featureId]) {
+      this.featureModules[featureId] = { ...INITIAL_FEATURE_MODULES[featureId] };
+    }
     const mod = this.featureModules[featureId];
     if (!mod) return { success: false, error: `Feature module ${featureId} not found` };
 
+    const now = Date.now();
     mod.enabled = enabled;
     mod.visibleInUserApp = enabled ? (visibleInUserApp !== false) : false;
     mod.status = enabled ? 'active' : 'deactivated';
-    mod.updatedAt = Date.now();
+    mod.updatedAt = now;
     mod.updatedBy = adminId;
+
+    // If re-enabling a game after "Disable All Games", lift the global allGamesEnabled lock
+    const gameIds = ['wingo', 'wingo_30s', 'wingo_1min', 'wingo_3min', 'aviator', 'k3_dice', 'trx_wingo', 'wheel', 'ludo', 'quiz_battle', 'dragon_tiger', 'seven_up'];
+    if (gameIds.includes(featureId) && enabled) {
+      this.adminSettings.allGamesEnabled = true;
+    }
+
+    // If enabling Win Go and all 3 intervals were disabled (e.g. after Disable All Games), re-enable its intervals too
+    if (featureId === 'wingo' && enabled) {
+      const subIds = ['wingo_30s', 'wingo_1min', 'wingo_3min'] as const;
+      const anySubEnabled = subIds.some((sid) => this.featureModules[sid]?.enabled && this.featureModules[sid]?.status === 'active');
+      if (!anySubEnabled) {
+        subIds.forEach((sid) => {
+          if (!this.featureModules[sid] && INITIAL_FEATURE_MODULES[sid]) {
+            this.featureModules[sid] = { ...INITIAL_FEATURE_MODULES[sid] };
+          }
+          if (this.featureModules[sid]) {
+            this.featureModules[sid].enabled = true;
+            this.featureModules[sid].visibleInUserApp = true;
+            this.featureModules[sid].status = 'active';
+            this.featureModules[sid].updatedAt = now;
+            this.featureModules[sid].updatedBy = adminId;
+          }
+          this.syncAdminSettingsFromFeature(sid, true);
+        });
+      }
+    }
 
     // Synchronize corresponding AdminSettings boolean flags and featureModulesMap
     this.syncAdminSettingsFromFeature(featureId, enabled);
-    this.adminSettings.featureModulesMap = { ...this.featureModules };
-    this.adminSettings.updatedAt = Date.now();
+    const clonedModulesMap: Record<string, FeatureModule> = {};
+    Object.entries(this.featureModules).forEach(([k, v]) => {
+      if (v) clonedModulesMap[k] = { ...v };
+    });
+    this.adminSettings.featureModulesMap = clonedModulesMap;
+    this.adminSettings.updatedAt = now;
+    this.adminSettingsVersion += 1;
 
     if (this.onAdminSettingsSaved) {
       try { this.onAdminSettingsSaved(this.adminSettings); } catch (e) { console.warn('onAdminSettingsSaved error:', e); }
@@ -9572,6 +9916,7 @@ class AuthoritativeStore {
       'quiz_battle',
       'dragon_tiger'
     ];
+    const now = Date.now();
     let count = 0;
     gameIds.forEach((gid) => {
       if (!this.featureModules[gid] && INITIAL_FEATURE_MODULES[gid]) {
@@ -9581,7 +9926,7 @@ class AuthoritativeStore {
         this.featureModules[gid].enabled = enabled;
         this.featureModules[gid].visibleInUserApp = enabled;
         this.featureModules[gid].status = enabled ? 'active' : 'deactivated';
-        this.featureModules[gid].updatedAt = Date.now();
+        this.featureModules[gid].updatedAt = now;
         this.featureModules[gid].updatedBy = adminId;
         this.syncAdminSettingsFromFeature(gid, enabled);
         count++;
@@ -9590,15 +9935,30 @@ class AuthoritativeStore {
 
     this.adminSettings.allGamesEnabled = enabled;
     this.adminSettings.wingoEnabled = enabled;
+    this.adminSettings.featureWinGo30s = enabled;
+    this.adminSettings.featureWinGo1min = enabled;
+    this.adminSettings.featureWinGo3min = enabled;
     this.adminSettings.aviatorEnabled = enabled;
+    this.adminSettings.featureAviator = enabled;
     this.adminSettings.k3Enabled = enabled;
+    this.adminSettings.featureK3Dice = enabled;
     this.adminSettings.trxEnabled = enabled;
+    this.adminSettings.featureTrxWinGo = enabled;
     this.adminSettings.ludoEnabled = enabled;
     this.adminSettings.dragonTigerEnabled = enabled;
     this.adminSettings.liveQuizEnabled = enabled;
     this.adminSettings.wheelEnabled = enabled;
-    this.adminSettings.featureModulesMap = { ...this.featureModules };
-    this.adminSettings.updatedAt = Date.now();
+    this.aviatorEngineConfig.enabled = enabled;
+    this.aviatorEngineConfig.gameEnabled = enabled;
+    this.aviatorEngineConfig.paused = !enabled;
+
+    const clonedModulesMap: Record<string, FeatureModule> = {};
+    Object.entries(this.featureModules).forEach(([k, v]) => {
+      if (v) clonedModulesMap[k] = { ...v };
+    });
+    this.adminSettings.featureModulesMap = clonedModulesMap;
+    this.adminSettings.updatedAt = now;
+    this.adminSettingsVersion += 1;
 
     if (this.onAdminSettingsSaved) {
       try { this.onAdminSettingsSaved(this.adminSettings); } catch (e) { console.warn('onAdminSettingsSaved error:', e); }
@@ -9633,25 +9993,31 @@ class AuthoritativeStore {
       }
     });
 
+    const now = Date.now();
     let count = 0;
     Object.values(this.featureModules).forEach((mod) => {
       if (categoryFilter && categoryFilter !== 'ALL' && mod.category !== categoryFilter) {
         return;
       }
       mod.enabled = enabled;
-      mod.visibleInUserApp = enabled ? true : mod.visibleInUserApp;
+      mod.visibleInUserApp = enabled;
       mod.status = enabled ? 'active' : 'deactivated';
-      mod.updatedAt = Date.now();
+      mod.updatedAt = now;
       mod.updatedBy = adminId;
       this.syncAdminSettingsFromFeature(mod.id, enabled);
       count++;
     });
 
-    if (!categoryFilter || categoryFilter === 'ALL' || categoryFilter === 'GAMES') {
+    if (!categoryFilter || categoryFilter === 'ALL' || categoryFilter === 'GAME' || categoryFilter === 'GAMES') {
       this.adminSettings.allGamesEnabled = enabled;
     }
-    this.adminSettings.featureModulesMap = { ...this.featureModules };
-    this.adminSettings.updatedAt = Date.now();
+    const clonedModulesMap: Record<string, FeatureModule> = {};
+    Object.entries(this.featureModules).forEach(([k, v]) => {
+      if (v) clonedModulesMap[k] = { ...v };
+    });
+    this.adminSettings.featureModulesMap = clonedModulesMap;
+    this.adminSettings.updatedAt = now;
+    this.adminSettingsVersion += 1;
 
     if (this.onAdminSettingsSaved) {
       try { this.onAdminSettingsSaved(this.adminSettings); } catch (e) { console.warn('onAdminSettingsSaved error:', e); }
@@ -9712,6 +10078,7 @@ class AuthoritativeStore {
     this.syncAdminSettingsFromFeature(cleanId, updated.enabled);
     this.adminSettings.featureModulesMap = { ...this.featureModules };
     this.adminSettings.updatedAt = Date.now();
+    this.adminSettingsVersion += 1;
 
     if (this.onAdminSettingsSaved) {
       try { this.onAdminSettingsSaved(this.adminSettings); } catch (e) { console.warn('onAdminSettingsSaved error:', e); }
@@ -9756,6 +10123,7 @@ class AuthoritativeStore {
     this.syncAdminSettingsFromFeature(featureId, false);
     this.adminSettings.featureModulesMap = { ...this.featureModules };
     this.adminSettings.updatedAt = Date.now();
+    this.adminSettingsVersion += 1;
 
     if (this.onAdminSettingsSaved) {
       try { this.onAdminSettingsSaved(this.adminSettings); } catch (e) { console.warn('onAdminSettingsSaved error:', e); }
@@ -9789,6 +10157,7 @@ class AuthoritativeStore {
     this.syncAdminSettingsFromFeature(featureId, true);
     this.adminSettings.featureModulesMap = { ...this.featureModules };
     this.adminSettings.updatedAt = Date.now();
+    this.adminSettingsVersion += 1;
 
     if (this.onAdminSettingsSaved) {
       try { this.onAdminSettingsSaved(this.adminSettings); } catch (e) { console.warn('onAdminSettingsSaved error:', e); }
@@ -9809,7 +10178,7 @@ class AuthoritativeStore {
   private syncAdminSettingsFromFeature(featureId: string, enabled: boolean) {
     const map: Record<string, (keyof AdminSettings)[]> = {
       wingo: ['wingoEnabled'],
-      wingo_30s: ['featureWinGo30s', 'wingoEnabled'],
+      wingo_30s: ['featureWinGo30s'],
       wingo_1min: ['featureWinGo1min'],
       wingo_3min: ['featureWinGo3min'],
       trx_wingo: ['featureTrxWinGo', 'trxEnabled'],
@@ -9842,6 +10211,11 @@ class AuthoritativeStore {
       keys.forEach((k) => {
         (this.adminSettings as unknown as Record<string, unknown>)[k] = enabled;
       });
+    }
+    if (featureId === 'aviator') {
+      this.aviatorEngineConfig.enabled = enabled;
+      this.aviatorEngineConfig.gameEnabled = enabled;
+      this.aviatorEngineConfig.paused = !enabled;
     }
     if (featureId === 'audio_settings') {
       this.adminSettings.audio_config = {

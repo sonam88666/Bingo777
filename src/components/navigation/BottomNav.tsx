@@ -17,8 +17,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab, un
   const [activityClickTimer, setActivityClickTimer] = useState<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
+    let lastVer = store.getAdminSettingsVersion();
     return store.subscribe(() => {
-      setStoreTick((t) => t + 1);
+      const nextVer = store.getAdminSettingsVersion();
+      if (nextVer !== lastVer) {
+        lastVer = nextVer;
+        setStoreTick((t) => t + 1);
+      }
     });
   }, []);
 
@@ -60,7 +65,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab, un
   };
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-slate-950/95 backdrop-blur-xl border-t border-amber-500/20 py-1.5 px-2">
+    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-slate-950/98 border-t border-amber-500/20 py-1.5 px-2">
       <div className="max-w-md mx-auto flex items-center justify-around">
         {tabs.map((tab) => {
           const Icon = tab.icon;

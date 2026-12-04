@@ -17,7 +17,7 @@ export const AdminGameManagement: React.FC<AdminGameManagementProps> = ({
   adminId = 'MasterAdmin_01',
   masterToken
 }) => {
-  const [subTab, setSubTab] = useState<'switchboard' | 'wingo_engine' | 'aviator_analytics'>('aviator_analytics');
+  const [subTab, setSubTab] = useState<'switchboard' | 'wingo_engine' | 'aviator_analytics'>('switchboard');
 
   return (
     <div className="space-y-4">

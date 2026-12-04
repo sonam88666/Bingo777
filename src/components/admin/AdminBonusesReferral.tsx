@@ -421,7 +421,7 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
                   />
                 </div>
                 <div className="text-xs text-slate-400 mt-0.5">
-                  After {qualificationDays} days betting activity
+                  Auto-credited when invited user completes 1st approved deposit
                 </div>
               </div>
             </div>
@@ -785,9 +785,6 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
                                     <span>Joined: {new Date(entry.registeredAt).toLocaleDateString('en-IN')}</span>
                                     <span>Deposits: {entry.depositCount}</span>
                                     <span>Turnover: ₹{entry.totalTurnover.toLocaleString('en-IN')}</span>
-                                    <span>
-                                      Days: {entry.qualifyingDaysCompleted}/{currentSettings.referralRequiredDays}
-                                    </span>
                                     <span className="text-amber-300 font-semibold">
                                       Pending Payout: ₹{entry.pendingCommissionTotal.toFixed(2)}
                                     </span>
@@ -870,11 +867,11 @@ export const AdminBonusesReferral: React.FC<AdminBonusesReferralProps> = ({ admi
                         <span>Phone: {entry.referredPhone ? `+91 ${entry.referredPhone}` : 'N/A'}</span>
                         <span>Joined: {new Date(entry.registeredAt).toLocaleDateString('en-IN')}</span>
                         <span>Turnover: ₹{entry.totalTurnover.toLocaleString('en-IN')}</span>
-                        <span>
-                          Days: {entry.qualifyingDaysCompleted}/{currentSettings.referralRequiredDays}
-                        </span>
                         <span className="text-amber-300">
                           Pending Payout: ₹{entry.pendingCommissionTotal.toFixed(2)}
+                        </span>
+                        <span className="text-emerald-300">
+                          Paid: ₹{entry.paidCommissionTotal.toFixed(2)}
                         </span>
                       </div>
                     </div>

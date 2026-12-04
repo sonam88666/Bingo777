@@ -134,26 +134,17 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
       showToast('This referral bonus has already been credited to your wallet.', 'info');
       return;
     }
-    if (ref.qualifyingDaysCompleted < adminSettings.referralRequiredDays) {
-      showToast(
-        `Requires ${adminSettings.referralRequiredDays} qualifying betting days (Current: ${ref.qualifyingDaysCompleted}/${adminSettings.referralRequiredDays})`,
-        'error'
-      );
-      return;
-    }
 
     setClaimingId(ref.id);
     try {
-      const serverRes = await apiClient.claimReferral(ref.id, user.uid);
-      if (!serverRes.success) {
-        showToast(serverRes.error || 'Failed to claim referral bonus from server', 'error');
-        setClaimingId(null);
+      const localRes = store.claimReferralBonus(ref.id, user.uid);
+      const serverRes = await apiClient.claimReferral(ref.id, user.uid).catch(() => ({ success: false, error: undefined }));
+      if (!localRes.success && !serverRes.success) {
+        showToast(localRes.error || serverRes.error || 'Bonus will auto-credit once friend completes 1st deposit', 'info');
         return;
       }
-
-      store.claimReferralBonus(ref.id, user.uid);
       confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } });
-      showToast(`🎉 ₹${ref.bonusAmount} Referral Bonus successfully credited to your wallet!`, 'success');
+      showToast(`🎉 ₹${ref.bonusAmount} Referral Bonus credited to your wallet!`, 'success');
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Error claiming bonus', 'error');
     } finally {
@@ -166,7 +157,7 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
     .reduce((sum, r) => sum + r.bonusAmount, 0);
 
   const pendingCount = referrals.filter(
-    (r) => r.status === 'pending_deposit' || r.status === 'activity_in_progress'
+    (r) => r.status !== 'credited' && r.status !== 'rejected'
   ).length;
 
   const l1Rate = Number(adminSettings.mlmLevel1Rate ?? 1.0);
@@ -904,7 +895,7 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
                           : item.referredUid;
                         const isEligibleDirect =
                           item.tier === 1 &&
-                          item.qualifyingDaysCompleted >= (adminSettings.referralRequiredDays || 10) &&
+                          item.hasDeposited &&
                           item.directBonusStatus !== 'credited' &&
                           item.directBonusStatus !== 'rejected';
 
@@ -996,12 +987,7 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
                                   {item.pendingDirectBonus > 0 && (
                                     <>
                                       Bonus: ₹{item.pendingDirectBonus} (
-                                      {item.directBonusStatus === 'pending_deposit'
-                                        ? 'Needs Deposit'
-                                        : isEligibleDirect
-                                        ? 'Ready!'
-                                        : `${item.qualifyingDaysCompleted}/${adminSettings.referralRequiredDays || 10}d`}
-                                      )
+                                      {item.hasDeposited ? '1st Deposit Verified!' : 'Unlocks on 1st Deposit'})
                                     </>
                                   )}
                                   {item.pendingDirectBonus > 0 && item.mlmUnclaimedCommission > 0 && ' · '}
@@ -1124,7 +1110,7 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
                   <span className="font-mono font-black text-base text-slate-100">{referrals.length}</span>
                 </div>
                 <div className="p-3 rounded-2xl bg-slate-950/70 border border-slate-800">
-                  <span className="text-[10px] text-slate-500 uppercase font-bold block">In Progress</span>
+                  <span className="text-[10px] text-slate-500 uppercase font-bold block">Pending 1st Deposit</span>
                   <span className="font-mono font-black text-base text-sky-400">{pendingCount}</span>
                 </div>
                 <div className="p-3 rounded-2xl bg-slate-950/70 border border-emerald-500/30">
@@ -1133,21 +1119,21 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
                 </div>
               </div>
 
-              {/* 3-Step Qualification Rules */}
+              {/* 3-Step Instant & 1st Deposit Qualification Rules */}
               <div className="p-4 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-2.5">
                 <div className="flex items-center space-x-2">
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
                   <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-                    Direct ₹{adminSettings.referralBonusAmount} Bonus Qualification Rules
+                    Direct ₹{adminSettings.referralBonusAmount ?? 120} Referral Reward Rules
                   </h4>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
                   <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
                     <span className="font-mono font-bold text-amber-400 text-[10px] block">STEP 1</span>
-                    <span className="font-bold text-slate-200 block">Sign Up via Code</span>
+                    <span className="font-bold text-slate-200 block">Instant Add on Sign Up</span>
                     <span className="text-slate-400 text-[10px] block leading-tight">
-                      Friend registers with your unique referral code.
+                      Friend registers with your link or code & appears here immediately.
                     </span>
                   </div>
 
@@ -1155,15 +1141,15 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
                     <span className="font-mono font-bold text-amber-400 text-[10px] block">STEP 2</span>
                     <span className="font-bold text-slate-200 block">1st Deposit Approved</span>
                     <span className="text-slate-400 text-[10px] block leading-tight">
-                      Friend deposits via UPI and is verified by Master Admin.
+                      Friend completes their 1st deposit and Admin approves it.
                     </span>
                   </div>
 
                   <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
-                    <span className="font-mono font-bold text-amber-400 text-[10px] block">STEP 3</span>
-                    <span className="font-bold text-slate-200 block">10-Day Betting Activity</span>
+                    <span className="font-mono font-bold text-emerald-400 text-[10px] block">STEP 3</span>
+                    <span className="font-bold text-slate-200 block">Instant ₹{adminSettings.referralBonusAmount ?? 120} Credit</span>
                     <span className="text-slate-400 text-[10px] block leading-tight">
-                      Friend completes {adminSettings.referralRequiredDays} days of settled bets (min ₹{adminSettings.referralDailyBetRequirement}/day).
+                      Referral bonus is auto-credited straight into your wallet!
                     </span>
                   </div>
                 </div>
@@ -1178,24 +1164,19 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
                 ) : (
                   referrals.map((ref) => {
                     const hist = historyByReferredUid.get(ref.referredUid);
-                    const hasDep = Boolean(hist?.hasDeposited);
-                    const depAmt = hist?.totalDepositedAmount || 0;
+                    const hasDep = Boolean(hist?.hasDeposited || ref.firstDepositApprovedAt);
+                    const depAmt = hist?.totalDepositedAmount || ref.firstDepositAmount || 0;
                     const pendDep = hist?.pendingDepositAmount || 0;
-                    const percent = Math.min(
-                      100,
-                      Math.round((ref.qualifyingDaysCompleted / adminSettings.referralRequiredDays) * 100)
-                    );
-                    const isEligible =
-                      ref.qualifyingDaysCompleted >= adminSettings.referralRequiredDays &&
-                      ref.status !== 'credited';
-                    const isCredited = ref.status === 'credited';
+                    const isCredited = ref.status === 'credited' || hist?.directBonusStatus === 'credited';
+                    const isEligible = hasDep && !isCredited && ref.status !== 'rejected';
+                    const progressPercent = isCredited ? 100 : hasDep ? 90 : 50;
 
                     return (
                       <div
                         key={ref.id}
                         className={`p-4 rounded-2xl border transition-all ${
                           isCredited
-                            ? 'bg-slate-950/80 border-purple-500/30'
+                            ? 'bg-slate-950/80 border-emerald-500/35'
                             : isEligible
                             ? 'bg-amber-950/30 border-amber-400/80 shadow-lg shadow-amber-500/10'
                             : 'bg-slate-950 border-slate-800'
@@ -1231,19 +1212,14 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
 
                           <div className="text-right">
                             {isCredited ? (
-                              <span className="px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30 text-[10px] font-bold inline-flex items-center space-x-1">
-                                <CheckCircle2 className="w-3 h-3 text-purple-400" />
+                              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold inline-flex items-center space-x-1">
+                                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                                 <span>Credited (₹{ref.bonusAmount}) ✓</span>
                               </span>
                             ) : isEligible ? (
-                              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold inline-flex items-center space-x-1 animate-pulse">
-                                <Award className="w-3 h-3 text-emerald-400" />
-                                <span>Ready to Claim</span>
-                              </span>
-                            ) : hasDep || ref.status === 'activity_in_progress' ? (
-                              <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 text-[10px] font-bold inline-flex items-center space-x-1">
-                                <Clock className="w-3 h-3 text-sky-400" />
-                                <span>10-Day Activity In Progress</span>
+                              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold inline-flex items-center space-x-1 animate-pulse">
+                                <Award className="w-3 h-3 text-amber-400" />
+                                <span>1st Deposit Done · Ready</span>
                               </span>
                             ) : ref.status === 'rejected' ? (
                               <span className="px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-bold inline-flex items-center space-x-1">
@@ -1253,7 +1229,7 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
                             ) : (
                               <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-bold inline-flex items-center space-x-1">
                                 <AlertCircle className="w-3 h-3 text-amber-400" />
-                                <span>Pending Deposit</span>
+                                <span>Pending 1st Deposit</span>
                               </span>
                             )}
                           </div>
@@ -1263,22 +1239,26 @@ export const ReferralDashboardModal: React.FC<ReferralDashboardModalProps> = ({
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-400 font-semibold flex items-center space-x-1">
                             <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                            <span>10-Day Qualifying Betting Progress:</span>
+                            <span>Reward Status:</span>
                           </span>
-                          <span className="font-mono font-bold text-amber-300">
-                            {ref.qualifyingDaysCompleted} / {adminSettings.referralRequiredDays} Days ({percent}%)
+                          <span className={`font-mono font-bold ${isCredited ? 'text-emerald-400' : 'text-amber-300'}`}>
+                            {isCredited
+                              ? `₹${ref.bonusAmount} Credited on 1st Deposit ✓`
+                              : hasDep
+                              ? `1st Deposit Approved · Credit ₹${ref.bonusAmount}`
+                              : `Joined ✓ → Awaiting 1st Deposit`}
                           </span>
                         </div>
                         <div className="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
                           <div
                             className={`h-full rounded-full transition-all duration-500 ${
                               isCredited
-                                ? 'bg-purple-500'
-                                : isEligible
-                                ? 'bg-emerald-400'
+                                ? 'bg-emerald-500'
+                                : hasDep
+                                ? 'bg-amber-400'
                                 : 'bg-gradient-to-r from-amber-500 to-yellow-500'
                             }`}
-                            style={{ width: `${percent}%` }}
+                            style={{ width: `${progressPercent}%` }}
                           />
                         </div>
                       </div>

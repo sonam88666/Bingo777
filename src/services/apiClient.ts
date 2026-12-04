@@ -62,6 +62,8 @@ export class FinancialApiClient {
     password?: string;
     referralCode?: string;
     referredBy?: string;
+    referredByCode?: string;
+    referralRecord?: unknown;
     uid?: string;
     device?: unknown;
   }): Promise<ApiResponse> {

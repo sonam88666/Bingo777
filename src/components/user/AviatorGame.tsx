@@ -102,9 +102,12 @@ export const AviatorGame: React.FC<AviatorGameProps> = ({
     autoCashoutMult2Ref.current = autoCashoutMult2;
   }, [autoCashoutMult2]);
 
-  // Subscribe to store updates + direct Firebase Realtime Database /admin_settings/aviator stream
+  // Subscribe to store + on-demand Aviator realtime feed + direct Firebase RTDB /admin_settings/aviator stream
   useEffect(() => {
     const unsubStore = store.subscribe(() => {
+      setStoreTick((t) => t + 1);
+    });
+    const unsubAviator = store.subscribeAviator(() => {
       setStoreTick((t) => t + 1);
     });
 
@@ -153,6 +156,7 @@ export const AviatorGame: React.FC<AviatorGameProps> = ({
 
     return () => {
       unsubStore();
+      unsubAviator();
       if (unsubRtdb) unsubRtdb();
     };
   }, []);

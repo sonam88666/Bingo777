@@ -92,6 +92,9 @@ interface ServerUser {
   totalLostAmount?: number;
   referralCode?: string;
   referredBy?: string;
+  referredByCode?: string;
+  referralCount?: number;
+  totalReferrals?: number;
   signupBonusStatus?: 'pending' | 'credited' | 'not_eligible';
   signupBonusAmount?: number;
   firstDepositBonusStatus?: 'pending' | 'credited' | 'not_eligible';
@@ -114,6 +117,7 @@ export interface ServerReferral {
   referredUid: string;
   referredUsername: string;
   referredPhone: string;
+  referralCode?: string;
   registeredAt: number;
   firstDepositApprovedAt?: number;
   firstDepositAmount?: number;
@@ -579,11 +583,13 @@ async function startServer() {
     let resolvedReferredBy = referredBy || incomingUser.referredBy;
     const incomingRefCode = (req.body?.referredByCode || incomingUser.referredByCode || '').trim().toUpperCase();
     if (!resolvedReferredBy && incomingRefCode) {
+      const cleanRefDigits = normalizePhoneNumber(incomingRefCode);
       const refOwner = Object.values(serverUsers).find(
         (u) =>
           normalizePhoneNumber(u.phone) !== cleanPhone &&
           ((u.referralCode && u.referralCode.trim().toUpperCase() === incomingRefCode) ||
-            u.uid.toUpperCase() === incomingRefCode)
+            u.uid.toUpperCase() === incomingRefCode ||
+            (cleanRefDigits.length === 10 && normalizePhoneNumber(u.phone) === cleanRefDigits))
       );
       if (refOwner) {
         resolvedReferredBy = refOwner.uid;
@@ -615,6 +621,9 @@ async function startServer() {
       totalLostAmount: 0,
       referralCode: finalReferralCode,
       referredBy: resolvedReferredBy,
+      referredByCode: incomingRefCode || undefined,
+      referralCount: 0,
+      totalReferrals: 0,
       signupBonusStatus: incomingBal > 0 ? 'credited' : 'not_eligible',
       signupBonusAmount: incomingBal,
       firstDepositBonusStatus: 'pending',
@@ -643,28 +652,49 @@ async function startServer() {
       serverTransactions.unshift(serverSignupTx);
     }
 
-    // Record referral linkage on server if referredBy or referralRecord was provided
+    // Record referral linkage on server immediately if referredBy or referralRecord was provided
     const reqRefRecord = req.body?.referralRecord;
+    let savedRefRecord: ServerReferral | undefined;
     if (reqRefRecord && reqRefRecord.id && reqRefRecord.referrerUid) {
-      serverReferrals.set(reqRefRecord.id, reqRefRecord);
+      savedRefRecord = {
+        ...reqRefRecord,
+        referredUid: reqRefRecord.referredUid || finalUid,
+        referredUsername: reqRefRecord.referredUsername || finalUsername,
+        referredPhone: reqRefRecord.referredPhone || cleanPhone || '',
+        referralCode: reqRefRecord.referralCode || incomingRefCode || undefined
+      };
+      serverReferrals.set(savedRefRecord.id, savedRefRecord);
     } else if (resolvedReferredBy && serverUsers[resolvedReferredBy]) {
       const referrer = serverUsers[resolvedReferredBy];
       const refId = `ref_${referrer.uid}_${finalUid}`;
       if (!serverReferrals.has(refId)) {
-        serverReferrals.set(refId, {
+        savedRefRecord = {
           id: refId,
           referrerUid: referrer.uid,
           referrerUsername: referrer.username,
           referredUid: finalUid,
           referredUsername: finalUsername,
           referredPhone: cleanPhone || '',
+          referralCode: incomingRefCode || referrer.referralCode,
           registeredAt: Date.now(),
           qualifyingDaysCompleted: 0,
           dailyTurnover: {},
           status: 'pending_deposit',
-          bonusAmount: serverAdminSettings.referralBonusAmount || 120
-        });
+          bonusAmount: serverAdminSettings.referralBonusAmount ?? 120
+        };
+        serverReferrals.set(refId, savedRefRecord);
+      } else {
+        savedRefRecord = serverReferrals.get(refId);
       }
+    }
+
+    if (savedRefRecord && serverUsers[savedRefRecord.referrerUid]) {
+      const referrerOwner = serverUsers[savedRefRecord.referrerUid];
+      const countForReferrer = Array.from(serverReferrals.values()).filter(
+        (r) => r.referrerUid === referrerOwner.uid
+      ).length;
+      referrerOwner.referralCount = countForReferrer;
+      referrerOwner.totalReferrals = countForReferrer;
     }
 
     saveServerStateToDisk();
@@ -672,7 +702,8 @@ async function startServer() {
     return res.json({
       success: true,
       alreadyExists: false,
-      user: newServerUser
+      user: newServerUser,
+      referralRecord: savedRefRecord
     });
   });
 
@@ -1219,22 +1250,55 @@ async function startServer() {
         }
       }
 
-      // Update referral record if this user was referred by someone and referrals are enabled
+      // Auto-credit referral bonus immediately on referred user's 1st approved deposit
       if (serverAdminSettings.featureReferrals !== false) {
         for (const ref of serverReferrals.values()) {
-          if (ref.referredUid === dep.uid && ref.status === 'pending_deposit') {
-            ref.status = 'activity_in_progress';
-            ref.firstDepositApprovedAt = Date.now();
-            ref.firstDepositAmount = dep.amount;
-            serverAuditLogs.unshift({
-              id: 'audit_ref_' + Date.now(),
-              timestamp: Date.now(),
-              actor: 'SYSTEM',
-              category: 'FINANCIAL',
-              action: 'REFERRAL_10DAY_STARTED',
-              details: `10-day betting activity period started for referred user ${ref.referredUsername} (Referrer: ${ref.referrerUsername}).`,
-              targetUser: ref.referrerUid
-            });
+          if (ref.referredUid === dep.uid && ref.status !== 'credited' && ref.status !== 'rejected' && ref.referrerUid !== ref.referredUid) {
+            ref.firstDepositApprovedAt = ref.firstDepositApprovedAt || Date.now();
+            ref.firstDepositAmount = ref.firstDepositAmount || dep.amount;
+            const existingRefTx = serverTransactions.find(
+              (t) =>
+                t.uid === ref.referrerUid &&
+                t.type === 'referral_bonus' &&
+                t.referenceId === ref.id &&
+                t.status === 'completed'
+            );
+            if (existingRefTx) {
+              ref.status = 'credited';
+              ref.creditedAt = ref.creditedAt || existingRefTx.timestamp;
+              ref.transactionId = ref.transactionId || existingRefTx.id;
+              break;
+            }
+            const rewardAmt = Math.max(0, Number(ref.bonusAmount ?? serverAdminSettings.referralBonusAmount ?? 120));
+            if (rewardAmt > 0 && serverUsers[ref.referrerUid]) {
+              const refTx = executeServerTransaction({
+                uid: ref.referrerUid,
+                type: 'referral_bonus',
+                category: 'credit',
+                amount: rewardAmt,
+                referenceId: ref.id,
+                description: `₹${rewardAmt} Referral Bonus (${ref.referredUsername} completed 1st deposit)`,
+                status: 'completed',
+                actor: adminId || 'MasterAdmin_01',
+                metadata: { referralId: ref.id, referredUid: ref.referredUid, depositId, depositAmount: dep.amount }
+              });
+              if (refTx.success && refTx.transaction) {
+                createdTransactions.push(refTx.transaction);
+                ref.status = 'credited';
+                ref.creditedAt = Date.now();
+                ref.transactionId = refTx.transaction.id;
+                ref.bonusAmount = rewardAmt;
+                serverAuditLogs.unshift({
+                  id: 'audit_ref_' + Date.now(),
+                  timestamp: Date.now(),
+                  actor: adminId || 'SYSTEM',
+                  category: 'FINANCIAL',
+                  action: 'REFERRAL_FIRST_DEPOSIT_BONUS_CREDITED',
+                  details: `Auto-credited ₹${rewardAmt} referral bonus to ${ref.referrerUsername} upon ${ref.referredUsername}'s 1st approved deposit (₹${dep.amount}).`,
+                  targetUser: ref.referrerUid
+                });
+              }
+            }
             break;
           }
         }
@@ -1255,6 +1319,8 @@ async function startServer() {
       details: `Approved UPI deposit of ₹${dep.amount} for ${dep.username} (UTR: ${dep.referenceId}). Total wallet credit: ₹${(dep.amount + (bonusesAwarded.firstDepositBonus || 0) + (bonusesAwarded.signupBonus || 0)).toFixed(2)}.`,
       targetUser: dep.uid
     });
+
+    saveServerStateToDisk();
 
     return res.json({
       success: true,
@@ -1778,7 +1844,7 @@ async function startServer() {
     return res.json({ success: true, referrals: all });
   });
 
-  // 12. Referrals API - Claim Referral Bonus (Verified 10-day qualifying activity)
+  // 12. Referrals API - Claim Referral Bonus (Auto-credited on 1st approved deposit)
   app.post('/api/referral/claim', (req, res) => {
     const { referralId, callerUid } = req.body;
     if (!referralId) {
@@ -1799,14 +1865,9 @@ async function startServer() {
     }
 
     if (!ref.firstDepositApprovedAt) {
-      return res.status(400).json({ success: false, error: 'Referred user has not completed first approved deposit' });
-    }
-
-    // Verify 10 qualifying calendar days
-    if (ref.qualifyingDaysCompleted < serverAdminSettings.referralRequiredDays) {
       return res.status(400).json({
         success: false,
-        error: `Requires ${serverAdminSettings.referralRequiredDays} qualifying betting days (Current: ${ref.qualifyingDaysCompleted}/${serverAdminSettings.referralRequiredDays})`
+        error: `Referral bonus (₹${ref.bonusAmount}) unlocks automatically after your invited friend's 1st approved deposit.`
       });
     }
 
@@ -1815,11 +1876,48 @@ async function startServer() {
       return res.status(403).json({ success: false, error: 'Self-referral bonuses are strictly forbidden' });
     }
 
-    // Mark as eligible for Master Admin approval — NEVER auto-credit without Admin approval
-    ref.status = 'eligible';
-    return res.status(403).json({
-      success: false,
-      error: 'Referral bonus is eligible and awaiting Master Admin approval before wallet credit.'
+    const existingRefTx = serverTransactions.find(
+      (t) =>
+        t.uid === ref.referrerUid &&
+        t.type === 'referral_bonus' &&
+        t.referenceId === ref.id &&
+        t.status === 'completed'
+    );
+    if (existingRefTx) {
+      ref.status = 'credited';
+      ref.creditedAt = ref.creditedAt || existingRefTx.timestamp;
+      ref.transactionId = ref.transactionId || existingRefTx.id;
+      saveServerStateToDisk();
+      return res.json({ success: true, referral: ref, transaction: existingRefTx });
+    }
+
+    const rewardAmt = Math.max(0, Number(ref.bonusAmount ?? serverAdminSettings.referralBonusAmount ?? 120));
+    const tx = executeServerTransaction({
+      uid: ref.referrerUid,
+      type: 'referral_bonus',
+      category: 'credit',
+      amount: rewardAmt,
+      referenceId: ref.id,
+      description: `₹${rewardAmt} Referral Bonus (${ref.referredUsername} completed 1st deposit)`,
+      status: 'completed',
+      actor: callerUid || ref.referrerUid,
+      metadata: { referralId: ref.id, referredUid: ref.referredUid }
+    });
+
+    if (!tx.success) {
+      return res.status(500).json({ success: false, error: tx.error || 'Failed to credit referral bonus' });
+    }
+
+    ref.status = 'credited';
+    ref.creditedAt = Date.now();
+    ref.transactionId = tx.transaction?.id;
+    saveServerStateToDisk();
+
+    return res.json({
+      success: true,
+      referral: ref,
+      transaction: tx.transaction,
+      referrerBalance: serverUsers[ref.referrerUid]?.balance
     });
   });
 

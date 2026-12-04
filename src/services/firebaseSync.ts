@@ -1289,47 +1289,72 @@ class FirebaseSyncService {
     } catch {}
   }
 
+  private stripUndefinedDeep<T>(value: T): T {
+    if (value === null || value === undefined || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+      return value.map((item) => (item === undefined ? null : this.stripUndefinedDeep(item))) as unknown as T;
+    }
+    const cleaned: Record<string, any> = {};
+    Object.entries(value as Record<string, any>).forEach(([k, v]) => {
+      if (v !== undefined) {
+        cleaned[k] = this.stripUndefinedDeep(v);
+      }
+    });
+    return cleaned as T;
+  }
+
   public async pushAdminSettingsToRtdb(settings: AdminSettings): Promise<void> {
     if (!settings) return;
+    const now = Date.now();
     const rawPayload: Record<string, any> = {
       ...settings,
       maintenanceMode: Boolean(settings.maintenanceMode),
-      updatedAt: Date.now()
+      updatedAt: Math.max(Number(settings.updatedAt || 0), now)
     };
     if (typeof settings.signupBonusAmount === 'number' && Number.isFinite(settings.signupBonusAmount)) {
       rawPayload.signup_bonus = settings.signupBonusAmount;
       rawPayload.signupBonus = settings.signupBonusAmount;
     }
-    const cleanPayload: Record<string, any> = {};
-    Object.entries(rawPayload).forEach(([k, v]) => {
-      if (v !== undefined) {
-        cleanPayload[k] = v;
-      }
-    });
+    const cleanPayload = this.stripUndefinedDeep(rawPayload);
 
     try {
       await rtdbUpdate(rtdbRef(rtdb, 'admin_settings'), cleanPayload);
-    } catch {}
+      const effectiveAviatorEnabled =
+        settings.allGamesEnabled === false
+          ? false
+          : typeof settings.aviatorEnabled === 'boolean'
+          ? settings.aviatorEnabled
+          : typeof settings.featureAviator === 'boolean'
+          ? settings.featureAviator
+          : undefined;
+      if (typeof effectiveAviatorEnabled === 'boolean') {
+        await rtdbUpdate(rtdbRef(rtdb, 'admin_settings/aviator'), {
+          gameEnabled: effectiveAviatorEnabled,
+          updatedAt: now
+        }).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[firebaseSync] pushAdminSettingsToRtdb RTDB warning:', err);
+    }
 
     if (!isFirestoreAvailable()) return;
     try {
       await this.ensureAuth();
       await setDoc(doc(db, 'admin_settings', 'config'), cleanPayload, { merge: true });
-    } catch {}
+    } catch (err) {
+      console.warn('[firebaseSync] pushAdminSettingsToRtdb Firestore warning:', err);
+    }
   }
 
   public async updateAdminSettingsAtomically(changedData: Partial<AdminSettings>): Promise<void> {
     if (!changedData || typeof changedData !== 'object') return;
     store.updateAdminSettings(changedData, 'MasterAdmin');
-    const cleanChanges: Record<string, any> = { updatedAt: Date.now() };
-    Object.entries(changedData).forEach(([k, v]) => {
-      if (v !== undefined) {
-        cleanChanges[k] = v;
-      }
-    });
+    const cleanChanges = this.stripUndefinedDeep({ ...changedData, updatedAt: Date.now() });
     try {
       await rtdbUpdate(rtdbRef(rtdb, 'admin_settings'), cleanChanges);
-    } catch {}
+    } catch (err) {
+      console.warn('[firebaseSync] updateAdminSettingsAtomically warning:', err);
+    }
   }
 
   public async verifyAndSyncBetDeductionAtomically(

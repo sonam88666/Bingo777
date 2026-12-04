@@ -30,6 +30,7 @@ import {
 import { FeatureModule } from '../../types';
 import { store, INITIAL_FEATURE_MODULES } from '../../services/store';
 import { apiClient } from '../../services/apiClient';
+import { firebaseSync } from '../../services/firebaseSync';
 import { useToast } from '../common/Toast';
 import { AdminGameSwitchboard } from './AdminGameSwitchboard';
 
@@ -108,16 +109,20 @@ export const AdminFeatures: React.FC<AdminFeaturesProps> = ({ adminId, masterTok
     );
 
     if (res.success) {
-      await apiClient.toggleFeature(featureId, nextEnabled, visible, 'Feature Control switch', adminId, tokenToUse).catch(() => {});
+      await Promise.allSettled([
+        firebaseSync.pushAdminSettingsToRtdb(store.getAdminSettings()),
+        apiClient.toggleFeature(featureId, nextEnabled, visible, 'Feature Control switch', adminId, tokenToUse)
+      ]);
       showToast(`${res.module?.name || featureId} turned ${nextEnabled ? 'ON (Visible)' : 'OFF (Hidden from User App)'}`, nextEnabled ? 'success' : 'info');
     } else {
       showToast(res.error || 'Failed to update feature', 'error');
     }
   };
 
-  const handleBulkToggle = (enableAll: boolean) => {
+  const handleBulkToggle = async (enableAll: boolean) => {
     const res = store.toggleAllFeatures(enableAll, selectedCategory, adminId);
     if (res.success) {
+      await firebaseSync.pushAdminSettingsToRtdb(store.getAdminSettings()).catch(() => {});
       showToast(
         `${enableAll ? 'Enabled' : 'Disabled'} ${res.affectedCount} ${selectedCategory === 'ALL' ? 'App' : selectedCategory} Options!`,
         enableAll ? 'success' : 'info'
@@ -698,7 +703,9 @@ export const AdminFeatures: React.FC<AdminFeaturesProps> = ({ adminId, masterTok
         </div>
 
         <div className="space-y-2">
-          {allModulesList.map((mod) => (
+          {allModulesList.map((mod) => {
+            const isModActive = mod.category === 'GAME' ? store.isGameModuleActive(mod.id) : mod.enabled;
+            return (
             <div
               key={mod.id}
               className="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 shadow-lg flex items-center justify-between gap-3"
@@ -743,17 +750,18 @@ export const AdminFeatures: React.FC<AdminFeaturesProps> = ({ adminId, masterTok
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={mod.enabled}
-                  onClick={() => handleToggleModule(mod.id, !mod.enabled)}
+                  aria-checked={isModActive}
+                  onClick={() => handleToggleModule(mod.id, !isModActive)}
                   className={`w-14 h-8 rounded-full transition-colors p-1 flex items-center shrink-0 cursor-pointer ${
-                    mod.enabled ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
+                    isModActive ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
                   }`}
                 >
                   <span className="w-6 h-6 rounded-full bg-white shadow-md block" />
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

@@ -30,7 +30,11 @@ export const MaintenanceOverlay: React.FC<MaintenanceOverlayProps> = ({ onOpenSu
   }, [settings, isMaintenanceActiveForUser]);
 
   useEffect(() => {
+    let lastVer = store.getAdminSettingsVersion();
     return store.subscribe(() => {
+      const nextVer = store.getAdminSettingsVersion();
+      if (nextVer === lastVer) return;
+      lastVer = nextVer;
       const activeUid = store.getActiveSessionUid();
       setIsBypassedForAdmin(!isMaintenanceActiveForUser(activeUid));
     });

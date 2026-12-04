@@ -86,10 +86,11 @@ export const AdminAviatorControl: React.FC<AdminAviatorControlProps> = ({
   const [liveMirror, setLiveMirror] = useState<RtdbAviatorCurrentRoundMirror | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Subscribe to store & RTDB /admin_settings/aviator + /aviator_rounds/current
+  // Subscribe to store, on-demand Aviator feed & RTDB /admin_settings/aviator + /aviator_rounds/current
   useEffect(() => {
     const unsubStore = store.subscribe(() => setTick((t) => t + 1));
-    const timer = setInterval(() => setTick((t) => t + 1), 120);
+    const unsubAviator = store.subscribeAviator(() => setTick((t) => t + 1));
+    const timer = setInterval(() => setTick((t) => t + 1), 250);
 
     let unsubConfig: (() => void) | null = null;
     let unsubMirror: (() => void) | null = null;
@@ -183,6 +184,7 @@ export const AdminAviatorControl: React.FC<AdminAviatorControlProps> = ({
 
     return () => {
       unsubStore();
+      unsubAviator();
       clearInterval(timer);
       if (unsubConfig) unsubConfig();
       if (unsubMirror) unsubMirror();
@@ -281,7 +283,16 @@ export const AdminAviatorControl: React.FC<AdminAviatorControlProps> = ({
       adminId
     );
 
+    store.toggleFeatureModule(
+      'aviator',
+      gameEnabledInput,
+      gameEnabledInput,
+      adminId,
+      `AdminAviatorControl saved Aviator gameEnabled=${gameEnabledInput}`
+    );
+
     try {
+      const now = Date.now();
       await rtdbUpdate(rtdbRef(rtdb, 'admin_settings/aviator'), {
         targetRtp: safeRtp,
         maxMultiplierCap: safeCap,
@@ -291,13 +302,16 @@ export const AdminAviatorControl: React.FC<AdminAviatorControlProps> = ({
         highFlowMaxMultiplier: safeFlowMax,
         trendWaveMode: trendWaveModeInput,
         gameEnabled: gameEnabledInput,
-        updatedAt: Date.now(),
+        updatedAt: now,
         updatedBy: adminId
       });
       await rtdbUpdate(rtdbRef(rtdb, 'admin_settings'), {
         aviatorTargetRtp: safeRtp,
         aviatorMaxCap: safeCap,
-        aviatorEnabled: gameEnabledInput
+        aviatorEnabled: gameEnabledInput,
+        featureAviator: gameEnabledInput,
+        ...(gameEnabledInput ? { allGamesEnabled: true } : {}),
+        updatedAt: now
       });
       showToast(
         `Saved Aviator Engine Parameters (Wave: ${trendWaveModeInput}, 1x Trend: ${oneXTrendInput ? `${safeOneXProb}%` : 'OFF'})`,
@@ -324,17 +338,28 @@ export const AdminAviatorControl: React.FC<AdminAviatorControlProps> = ({
     } else {
       setGameEnabledInput(nextVal);
       store.updateAviatorEngineConfig({ enabled: nextVal, paused: !nextVal }, adminId);
+      store.toggleFeatureModule(
+        'aviator',
+        nextVal,
+        nextVal,
+        adminId,
+        `AdminAviatorControl quick-toggled Aviator to ${nextVal ? 'ENABLED' : 'DISABLED'}`
+      );
     }
 
     try {
+      const now = Date.now();
       await rtdbUpdate(rtdbRef(rtdb, 'admin_settings/aviator'), {
         [field]: nextVal,
-        updatedAt: Date.now(),
+        updatedAt: now,
         updatedBy: adminId
       });
       if (field === 'gameEnabled') {
         await rtdbUpdate(rtdbRef(rtdb, 'admin_settings'), {
-          aviatorEnabled: nextVal
+          aviatorEnabled: nextVal,
+          featureAviator: nextVal,
+          ...(nextVal ? { allGamesEnabled: true } : {}),
+          updatedAt: now
         });
       }
     } catch {}

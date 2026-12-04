@@ -12,7 +12,6 @@ import {
   CheckCircle2,
   User as UserIcon
 } from 'lucide-react';
-import { motion } from 'motion/react';
 import { UserRecord, DeviceRecord, AuthConfig } from '../../types';
 import { store } from '../../services/store';
 import { useToast } from '../common/Toast';
@@ -47,7 +46,7 @@ interface UserAuthModalProps {
   onOpenAdmin?: () => void;
 }
 
-export const UserAuthModal: React.FC<UserAuthModalProps> = ({
+export const UserAuthModal: React.FC<UserAuthModalProps> = React.memo(({
   onSuccess,
   onClose,
   canClose = true,
@@ -195,12 +194,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     return () => unsub();
   }, []);
 
-  useEffect(() => {
-    store.syncUsersWithBackend();
-    if (Object.keys(store.getUsers()).length <= 2) {
-      firebaseSync.pullUsersFromRtdb().catch(() => {});
-    }
-  }, []);
+  // Live /users listener in firebaseSync already streams accounts; avoid blocking mount with a full RTDB dump while user types.
 
   // Retrieve permanent device record
   const getClientDevice = (): DeviceRecord => {
@@ -263,6 +257,12 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
         }
         if (isExistingAdmin) {
           loginPatch.boundDeviceId = currentDeviceId;
+        }
+        if (fallbackUser.referredBy && !existingData.referredBy) {
+          loginPatch.referredBy = fallbackUser.referredBy;
+        }
+        if (fallbackUser.referredByCode && !existingData.referredByCode) {
+          loginPatch.referredByCode = fallbackUser.referredByCode;
         }
         await rtdbUpdate(rtdbRef(rtdb, `users/${uid}`), loginPatch);
 
@@ -643,6 +643,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       const defaultUsername = `Player_${cleanPhone.slice(-4)}`;
       const enteredRefCode = referralCode.trim() ? referralCode.trim().toUpperCase() : undefined;
       const newUser = store.registerUser(cleanPhone, defaultUsername, device, enteredRefCode, customUid, autoPin);
+      const initialLinkedRef = store.getReferralByReferred(newUser.uid);
       await apiClient
         .registerUser({
           user: newUser,
@@ -650,6 +651,8 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
           username: newUser.username,
           referralCode: newUser.referralCode,
           referredBy: newUser.referredBy,
+          referredByCode: newUser.referredByCode || enteredRefCode,
+          referralRecord: initialLinkedRef,
           uid: newUser.uid,
           device
         })
@@ -667,11 +670,19 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       const linkedRef = store.getAllReferrals().find((r) => r.referredUid === finalUser.uid);
       if (linkedRef) {
         await firebaseSync.pushReferralToFirestore(linkedRef).catch(() => {});
+        if (!finalUser.referredBy) {
+          finalUser.referredBy = linkedRef.referrerUid;
+          await rtdbUpdate(rtdbRef(rtdb, `users/${finalUser.uid}`), {
+            referredBy: linkedRef.referrerUid,
+            referredByCode: linkedRef.referralCode || enteredRefCode || null
+          }).catch(() => {});
+        }
         const referrerUser = store.getUser(linkedRef.referrerUid);
         if (referrerUser) {
+          const updatedRefCount = store.getUserReferrals(referrerUser.uid).length;
           await rtdbUpdate(rtdbRef(rtdb, `users/${referrerUser.uid}`), {
-            referralCount: referrerUser.referralCount || 1,
-            totalReferrals: referrerUser.totalReferrals || referrerUser.referralCount || 1
+            referralCount: updatedRefCount,
+            totalReferrals: updatedRefCount
           }).catch(() => {});
         }
       }
@@ -790,6 +801,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
         customUid,
         password
       );
+      const initialLinkedRef = store.getReferralByReferred(newUser.uid);
 
       await apiClient
         .registerUser({
@@ -799,6 +811,8 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
           password,
           referralCode: newUser.referralCode,
           referredBy: newUser.referredBy,
+          referredByCode: newUser.referredByCode || enteredRefCode,
+          referralRecord: initialLinkedRef,
           uid: newUser.uid,
           device
         })
@@ -817,11 +831,19 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       const linkedRef = store.getAllReferrals().find((r) => r.referredUid === finalUser.uid);
       if (linkedRef) {
         await firebaseSync.pushReferralToFirestore(linkedRef).catch(() => {});
+        if (!finalUser.referredBy) {
+          finalUser.referredBy = linkedRef.referrerUid;
+          await rtdbUpdate(rtdbRef(rtdb, `users/${finalUser.uid}`), {
+            referredBy: linkedRef.referrerUid,
+            referredByCode: linkedRef.referralCode || enteredRefCode || null
+          }).catch(() => {});
+        }
         const referrerUser = store.getUser(linkedRef.referrerUid);
         if (referrerUser) {
+          const updatedRefCount = store.getUserReferrals(referrerUser.uid).length;
           await rtdbUpdate(rtdbRef(rtdb, `users/${referrerUser.uid}`), {
-            referralCount: referrerUser.referralCount || 1,
-            totalReferrals: referrerUser.totalReferrals || referrerUser.referralCount || 1
+            referralCount: updatedRefCount,
+            totalReferrals: updatedRefCount
           }).catch(() => {});
         }
       }
@@ -859,18 +881,10 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.22 }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/95 backdrop-blur-md overflow-y-auto"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/98 overflow-y-auto"
     >
-      <motion.div
-        initial={{ opacity: 0, scale: 0.94, y: 18 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.94, y: 12 }}
-        transition={{ type: 'spring', stiffness: 350, damping: 27 }}
+      <div
         className="w-full max-w-md bg-slate-900 border border-slate-700/80 rounded-3xl overflow-hidden shadow-2xl space-y-4 p-5 sm:p-6 my-auto"
       >
         {/* Clean Brand Header */}
@@ -1196,7 +1210,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
             )
           )}
         </form>
-      </motion.div>
-    </motion.div>
+      </div>
+    </div>
   );
-};
+});

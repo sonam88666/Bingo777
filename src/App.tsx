@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { 
   ShieldCheck, 
   X,
@@ -124,6 +124,10 @@ function MainApp() {
     } catch {}
     return null;
   });
+  const currentUserRef = useRef<UserRecord | null>(currentUser);
+  currentUserRef.current = currentUser;
+  const lastUserSigRef = useRef<string>('');
+  const lastAdminVerRef = useRef<number>(store.getAdminSettingsVersion());
   const [masterAdminId, setMasterAdminId] = useState<string | null>(null);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [adminDeviceGateInfo, setAdminDeviceGateInfo] = useState<{
@@ -272,11 +276,12 @@ function MainApp() {
 
   const syncUnacknowledgedSettlements = (uid: string | null) => {
     if (!uid) {
-      setSettlementQueue([]);
+      setSettlementQueue((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const unacked = store.getUnacknowledgedSettlements(uid);
     setSettlementQueue((prev) => {
+      if (prev.length === 0 && unacked.length === 0) return prev;
       const mergedMap = new Map<string, RoundSettlementNotice>();
       prev.forEach((n) => {
         if (!store.isResultAcknowledged(n.resultId)) {
@@ -288,7 +293,11 @@ function MainApp() {
           mergedMap.set(n.resultId, n);
         }
       });
-      return Array.from(mergedMap.values()).sort((a, b) => a.settledAt - b.settledAt);
+      const next = Array.from(mergedMap.values()).sort((a, b) => a.settledAt - b.settledAt);
+      if (next.length === prev.length && next.every((item, idx) => item.resultId === prev[idx]?.resultId)) {
+        return prev;
+      }
+      return next;
     });
   };
 
@@ -381,18 +390,27 @@ function MainApp() {
       }
     }
 
-    // 2. Authoritative Store Subscription (Never logs out during authLoading or network drop)
+    const computeUserSig = (u: UserRecord): string =>
+      `${u.uid}|${u.balance}|${u.wallet ?? ''}|${u.status}|${u.isBanned}|${u.isAdmin}|${u.role}|${u.totalDeposit ?? 0}|${u.totalWithdraw ?? 0}|${u.referralCount ?? 0}|${u.vipLevel ?? 1}|${u.name ?? ''}|${u.username ?? ''}|${u.updatedAt ?? 0}`;
+
+    // 2. Authoritative Store Subscription (Diff-checked so typing on Login/Signup & idle screens get ZERO redundant re-renders)
     const unsubscribe = store.subscribe(() => {
-      setStoreTick((t) => t + 1);
       const activeUid = localStorage.getItem('bingo777_active_uid');
       const savedPhone = localStorage.getItem('bingo777_last_phone') || '';
+      const nextAdminVer = store.getAdminSettingsVersion();
+      const adminSettingsChanged = nextAdminVer !== lastAdminVerRef.current;
+      if (adminSettingsChanged) {
+        lastAdminVerRef.current = nextAdminVer;
+      }
+
       if (activeUid) {
         const isDeleted = store.getDeletedUserUids().includes(activeUid);
         if (isDeleted) {
           localStorage.removeItem('bingo777_active_uid');
           localStorage.removeItem('bingo777_session_user');
+          lastUserSigRef.current = '';
           setCurrentUser(null);
-          setSettlementQueue([]);
+          setSettlementQueue((prev) => (prev.length === 0 ? prev : []));
           showToast('Account has been safely deactivated or removed.', 'info');
           return;
         }
@@ -401,18 +419,32 @@ function MainApp() {
           if (refreshed.isBanned === true || refreshed.status === 'banned' || refreshed.status === 'deactivated' || refreshed.status === 'blocked') {
             localStorage.removeItem('bingo777_active_uid');
             localStorage.removeItem('bingo777_session_user');
+            lastUserSigRef.current = '';
             setCurrentUser(null);
-            setSettlementQueue([]);
+            setSettlementQueue((prev) => (prev.length === 0 ? prev : []));
             showToast('Your account has been suspended or deactivated by Admin.', 'info');
             return;
           }
-          setCurrentUser({ ...refreshed });
-          localStorage.setItem('bingo777_session_user', JSON.stringify(refreshed));
+          const nextSig = computeUserSig(refreshed);
+          if (nextSig !== lastUserSigRef.current) {
+            lastUserSigRef.current = nextSig;
+            setCurrentUser({ ...refreshed });
+            try {
+              localStorage.setItem('bingo777_session_user', JSON.stringify(refreshed));
+            } catch {}
+          }
           syncUnacknowledgedSettlements(refreshed.uid);
         }
+        if (adminSettingsChanged) {
+          setStoreTick((t) => t + 1);
+        }
       } else if (!authLoadingRef.current) {
-        setCurrentUser(null);
-        setSettlementQueue([]);
+        // Guest / Signup / Login screen: only update state if we actually transitioned from logged-in -> logged-out
+        if (currentUserRef.current !== null) {
+          lastUserSigRef.current = '';
+          setCurrentUser(null);
+          setSettlementQueue((prev) => (prev.length === 0 ? prev : []));
+        }
       }
     });
 
@@ -607,6 +639,14 @@ function MainApp() {
     }
   };
 
+  const handleGuestAuthSuccess = useCallback((u: UserRecord) => {
+    localStorage.setItem('bingo777_active_uid', u.uid);
+    setCurrentUser(u);
+    setShowAuthModal(false);
+  }, []);
+
+  const noopClose = useCallback(() => {}, []);
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-amber-500 selection:text-slate-950">
       {viewMode === 'master_admin' && currentUser && store.isUserAdmin(currentUser.uid) ? (
@@ -650,12 +690,8 @@ function MainApp() {
         >
           <UserAuthModal
             canClose={false}
-            onSuccess={(u) => {
-              localStorage.setItem('bingo777_active_uid', u.uid);
-              setCurrentUser(u);
-              setShowAuthModal(false);
-            }}
-            onClose={() => {}}
+            onSuccess={handleGuestAuthSuccess}
+            onClose={noopClose}
           />
         </div>
       ) : (

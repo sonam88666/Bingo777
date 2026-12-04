@@ -36,6 +36,44 @@ interface GameLobbyProps {
   onOpenReferral?: () => void;
 }
 
+const GrandJackpotBanner: React.FC<{ onOpenDeposit: () => void }> = React.memo(({ onOpenDeposit }) => {
+  const [jackpotAmount, setJackpotAmount] = useState(3842190.50);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setJackpotAmount((prev) => prev + Math.floor(Math.random() * 8) + 1.25);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-950/80 via-slate-900 to-amber-950/80 border border-amber-500/40 p-3 sm:p-4 shadow-xl flex items-center justify-between">
+      <div className="flex items-center space-x-2.5">
+        <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 to-yellow-300 flex items-center justify-center text-slate-950 font-black shadow-lg shadow-amber-500/30">
+          <Crown className="w-6 h-6 fill-slate-950" />
+        </div>
+        <div>
+          <span className="text-[10px] font-black tracking-widest text-amber-400 uppercase flex items-center space-x-1">
+            <span>GRAND JACKPOT</span>
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+          </span>
+          <div className="font-mono font-black text-lg sm:text-xl text-yellow-300 tracking-wider">
+            ₹{jackpotAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </div>
+        </div>
+      </div>
+
+      <button
+        onClick={onOpenDeposit}
+        className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 text-slate-950 font-black text-xs shadow-md shadow-amber-500/20 active:scale-95 transition flex items-center space-x-1"
+      >
+        <span>Recharge</span>
+        <ChevronRight className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+});
+
 export const GameLobby: React.FC<GameLobbyProps> = ({
   user,
   onSelectGame,
@@ -68,10 +106,15 @@ export const GameLobby: React.FC<GameLobbyProps> = ({
     }
   };
 
-  // Subscribe to store so lobby immediately reflects games being enabled/disabled in real time
+  // Subscribe to store only when adminSettings/features version changes so Lobby never re-renders unnecessarily
   useEffect(() => {
+    let lastVer = store.getAdminSettingsVersion();
     return store.subscribe(() => {
-      setStoreTick((t) => t + 1);
+      const nextVer = store.getAdminSettingsVersion();
+      if (nextVer !== lastVer) {
+        lastVer = nextVer;
+        setStoreTick((t) => t + 1);
+      }
     });
   }, []);
 
@@ -82,16 +125,6 @@ export const GameLobby: React.FC<GameLobbyProps> = ({
     }
     onSelectGame(gameId);
   };
-
-  // Progressive Jackpot live ticker
-  const [jackpotAmount, setJackpotAmount] = useState(3842190.50);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setJackpotAmount((prev) => prev + Math.floor(Math.random() * 8) + 1.25);
-    }, 1500);
-    return () => clearInterval(timer);
-  }, []);
 
   const liveSettings = store.getAdminSettings();
   const customAdSlides = Array.isArray(liveSettings.ad_slides)
@@ -354,38 +387,8 @@ export const GameLobby: React.FC<GameLobbyProps> = ({
 
   return (
     <div className="max-w-xl mx-auto px-3 sm:px-4 py-3 space-y-4">
-      {/* 1. Grand Progressive Jackpot Live Ticker Box */}
-      {showJackpotBanner && (
-        <motion.div
-          initial={{ opacity: 0, y: -10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-          className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-950/80 via-slate-900 to-amber-950/80 border border-amber-500/40 p-3 sm:p-4 shadow-xl flex items-center justify-between"
-        >
-          <div className="flex items-center space-x-2.5">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 to-yellow-300 flex items-center justify-center text-slate-950 font-black shadow-lg shadow-amber-500/30">
-              <Crown className="w-6 h-6 fill-slate-950" />
-            </div>
-            <div>
-              <span className="text-[10px] font-black tracking-widest text-amber-400 uppercase flex items-center space-x-1">
-                <span>GRAND JACKPOT</span>
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-              </span>
-              <div className="font-mono font-black text-lg sm:text-xl text-yellow-300 tracking-wider">
-                ₹{jackpotAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </div>
-            </div>
-          </div>
-
-          <button
-            onClick={onOpenDeposit}
-            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 text-slate-950 font-black text-xs shadow-md shadow-amber-500/20 active:scale-95 transition flex items-center space-x-1"
-          >
-            <span>Recharge</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </motion.div>
-      )}
+      {/* 1. Grand Progressive Jackpot Live Ticker Box (Isolated Memo Component) */}
+      {showJackpotBanner && <GrandJackpotBanner onOpenDeposit={onOpenDeposit} />}
 
       {/* 2. Luxury Animated Hero Carousel Banner (Supports Admin Custom Ad Slides & 1200x480 Banner Images) */}
       {showHeroCarousel && activeBanner && (
@@ -593,26 +596,13 @@ export const GameLobby: React.FC<GameLobbyProps> = ({
         </motion.div>
       ) : (
         <div className="grid grid-cols-2 gap-3">
-          <AnimatePresence mode="popLayout">
-            {filteredGames.map((game, idx) => {
+            {filteredGames.map((game) => {
               const Icon = game.icon;
               return (
-                <motion.div
-                  layout
+                <div
                   key={game.id}
-                  initial={{ opacity: 0, y: 16, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.18 } }}
-                  transition={{
-                    type: 'spring',
-                    stiffness: 340,
-                    damping: 26,
-                    delay: idx * 0.045
-                  }}
-                  whileHover={{ y: -3, scale: 1.015 }}
-                  whileTap={{ scale: 0.96 }}
                   onClick={() => handleSelectGameWithFeatureCheck(game.id)}
-                  className={`group cursor-pointer rounded-3xl bg-gradient-to-b ${game.bgGradient} border ${game.borderColor} p-4 shadow-xl hover:shadow-2xl flex flex-col justify-between`}
+                  className={`group cursor-pointer rounded-3xl bg-gradient-to-b ${game.bgGradient} border ${game.borderColor} p-4 shadow-xl hover:shadow-2xl active:scale-[0.97] transition-transform duration-150 flex flex-col justify-between`}
                 >
                   {/* Card Top: Icon & Tags */}
                   <div className="flex items-start justify-between">
@@ -656,10 +646,9 @@ export const GameLobby: React.FC<GameLobbyProps> = ({
                       <Play className="w-2.5 h-2.5 fill-slate-950" />
                     </button>
                   </div>
-                </motion.div>
+                </div>
               );
             })}
-          </AnimatePresence>
         </div>
       )}
     </div>

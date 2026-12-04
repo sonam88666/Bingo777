@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { rtdb, rtdbRef, rtdbOnValue, rtdbUpdate } from '../firebase';
 import { AdminSettings, UpiChannel } from '../types';
 import { store } from '../services/store';
@@ -22,7 +22,7 @@ export const AdminSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
   const [settings, setSettings] = useState<AdminSettings>(() => ({ ...store.getAdminSettings() }));
   const [isStreamConnected, setIsStreamConnected] = useState<boolean>(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(() => Date.now());
-  const [, setStoreTick] = useState<number>(0);
+  const lastVersionRef = useRef<number>(store.getAdminSettingsVersion());
 
   // 1. Mount persistent onValue(ref(db, 'admin_settings')) stream at the app root upon boot
   useEffect(() => {
@@ -35,6 +35,7 @@ export const AdminSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
           const val = snapshot.val();
           if (val && typeof val === 'object') {
             store.ingestCloudAdminSettings(val as Partial<AdminSettings>);
+            lastVersionRef.current = store.getAdminSettingsVersion();
             setSettings({ ...store.getAdminSettings() });
             setLastUpdatedAt(Date.now());
           }
@@ -49,10 +50,12 @@ export const AdminSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     );
 
-    // 2. Subscribe to authoritative store updates so local & cloud changes re-render within <200ms
+    // 2. Subscribe to authoritative store updates — ONLY re-render when adminSettings/features actually change
     const unsubscribeStore = store.subscribe(() => {
+      const nextVer = store.getAdminSettingsVersion();
+      if (nextVer === lastVersionRef.current) return;
+      lastVersionRef.current = nextVer;
       setSettings({ ...store.getAdminSettings() });
-      setStoreTick((t) => t + 1);
       setLastUpdatedAt(Date.now());
     });
 

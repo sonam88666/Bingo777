@@ -10,6 +10,7 @@ import {
   Swords,
   Sparkles,
   Trophy,
+  Crown,
   Power,
   Play,
   Pause,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { store } from '../../services/store';
 import { apiClient } from '../../services/apiClient';
+import { firebaseSync } from '../../services/firebaseSync';
 import { useToast } from '../common/Toast';
 
 interface AdminGameSwitchboardProps {
@@ -48,13 +50,14 @@ export const AdminGameSwitchboard: React.FC<AdminGameSwitchboardProps> = ({
   showTitle = true
 }) => {
   const { showToast } = useToast();
-  const [featureModules, setFeatureModules] = useState(() => store.getFeatureModules());
+  const [, setSyncTick] = useState(0);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
   const tokenToUse = masterToken || sessionStorage.getItem('bingo777_master_admin_token') || 'BINGO_MASTER_2026_KEY';
 
   useEffect(() => {
     return store.subscribe(() => {
-      setFeatureModules({ ...store.getFeatureModules() });
+      setSyncTick((t) => t + 1);
     });
   }, []);
 
@@ -83,6 +86,16 @@ export const AdminGameSwitchboard: React.FC<AdminGameSwitchboardProps> = ({
       icon: Plane,
       iconBg: 'bg-rose-500/20 text-rose-400 border border-rose-500/30',
       badgeText: '100X CRASH'
+    },
+    {
+      id: 'dragon_tiger',
+      title: 'Dragon vs Tiger 3D Arena',
+      category: '3D Live Casino',
+      description: '3D Royal Card Battle with 1:1 Dragon/Tiger, 9X Tie & 50X Suited Tie payouts.',
+      multiplier: '50.0X Max',
+      icon: Crown,
+      iconBg: 'bg-orange-500/20 text-orange-400 border border-orange-500/30',
+      badgeText: '3D LIVE'
     },
     {
       id: 'k3_dice',
@@ -136,95 +149,121 @@ export const AdminGameSwitchboard: React.FC<AdminGameSwitchboardProps> = ({
     }
   ];
 
-  // Calculate active games stats
-  const activeGamesCount = gamesCatalog.filter((g) => {
-    const mod = featureModules[g.id];
-    return mod ? mod.enabled && mod.status === 'active' : true;
-  }).length;
+  // Calculate active games stats using unified store truth (respecting allGamesEnabled & adminSettings flags)
+  const activeGamesCount = gamesCatalog.filter((g) => store.isGameModuleActive(g.id)).length;
   const allActive = activeGamesCount === gamesCatalog.length;
   const allDisabled = activeGamesCount === 0;
 
   // 1-Click Toggle Individual Game
   const handleToggleGame = async (gameId: string, currentEnabled: boolean, gameTitle: string) => {
+    if (busyId === gameId) return;
+    setBusyId(gameId);
     const nextEnabled = !currentEnabled;
     const visible = nextEnabled;
 
-    const res = store.toggleFeatureModule(
-      gameId,
-      nextEnabled,
-      visible,
-      adminId,
-      `Master Admin 1-click toggled ${gameTitle} (${gameId}) to ${nextEnabled ? 'ENABLED' : 'DISABLED'}`
-    );
-
-    if (res.success) {
-      await apiClient
-        .toggleFeature(
-          gameId,
-          nextEnabled,
-          visible,
-          `Master Admin 1-click switch`,
-          adminId,
-          tokenToUse
-        )
-        .catch(() => {});
-
-      showToast(
-        `${gameTitle} is now ${nextEnabled ? 'ACTIVE (Visible in Lobby)' : 'DISABLED (Hidden from Lobby)'}`,
-        nextEnabled ? 'success' : 'info'
+    try {
+      const res = store.toggleFeatureModule(
+        gameId,
+        nextEnabled,
+        visible,
+        adminId,
+        `Master Admin 1-click toggled ${gameTitle} (${gameId}) to ${nextEnabled ? 'ENABLED' : 'DISABLED'}`
       );
-    } else {
-      showToast(res.error || 'Failed to toggle game', 'error');
+
+      if (res.success) {
+        setSyncTick((t) => t + 1);
+        await Promise.allSettled([
+          firebaseSync.pushAdminSettingsToRtdb(store.getAdminSettings()),
+          apiClient.toggleFeature(
+            gameId,
+            nextEnabled,
+            visible,
+            `Master Admin 1-click switch`,
+            adminId,
+            tokenToUse
+          )
+        ]);
+
+        showToast(
+          `${gameTitle} is now ${nextEnabled ? 'ACTIVE (Visible in Lobby)' : 'DISABLED (Hidden from Lobby)'}`,
+          nextEnabled ? 'success' : 'info'
+        );
+      } else {
+        showToast(res.error || 'Failed to toggle game', 'error');
+      }
+    } finally {
+      setBusyId(null);
     }
   };
 
   // 1-Click Toggle Submode (e.g. Win Go 30s, 1m, 3m)
   const handleToggleSubmode = async (submodeId: string, label: string) => {
-    const existing = featureModules[submodeId];
-    const currentEnabled = existing ? existing.enabled && existing.status === 'active' : true;
+    if (busyId === submodeId) return;
+    setBusyId(submodeId);
+    const currentEnabled = store.isGameModuleActive(submodeId);
     const nextEnabled = !currentEnabled;
 
-    const res = store.toggleFeatureModule(
-      submodeId,
-      nextEnabled,
-      true,
-      adminId,
-      `Master Admin toggled ${label} mode to ${nextEnabled ? 'ON' : 'OFF'}`
-    );
+    try {
+      const res = store.toggleFeatureModule(
+        submodeId,
+        nextEnabled,
+        nextEnabled,
+        adminId,
+        `Master Admin toggled ${label} mode to ${nextEnabled ? 'ON' : 'OFF'}`
+      );
 
-    if (res.success) {
-      await apiClient
-        .toggleFeature(submodeId, nextEnabled, true, 'Win Go submode switch', adminId, tokenToUse)
-        .catch(() => {});
-      showToast(`${label} interval ${nextEnabled ? 'Enabled' : 'Paused'}`, 'info');
+      if (res.success) {
+        setSyncTick((t) => t + 1);
+        await Promise.allSettled([
+          firebaseSync.pushAdminSettingsToRtdb(store.getAdminSettings()),
+          apiClient.toggleFeature(submodeId, nextEnabled, nextEnabled, 'Win Go submode switch', adminId, tokenToUse)
+        ]);
+        showToast(`${label} interval ${nextEnabled ? 'Enabled' : 'Paused'}`, 'info');
+      }
+    } finally {
+      setBusyId(null);
     }
   };
 
   // 1-Click Enable All Games
   const handleEnableAllGames = async () => {
     setIsUpdatingAll(true);
-    const res = store.toggleAllGames(true, adminId, 'Master Admin 1-click ENABLE ALL GAMES button');
-    await apiClient.toggleAllGames(true, adminId, tokenToUse).catch(() => {});
-    setIsUpdatingAll(false);
+    try {
+      const res = store.toggleAllGames(true, adminId, 'Master Admin 1-click ENABLE ALL GAMES button');
+      setSyncTick((t) => t + 1);
+      await Promise.allSettled([
+        firebaseSync.pushAdminSettingsToRtdb(store.getAdminSettings()),
+        apiClient.toggleAllGames(true, adminId, tokenToUse)
+      ]);
 
-    if (res.success) {
-      showToast('All games enabled successfully! All modules accepting bets.', 'success');
-    } else {
-      showToast('Error enabling all games', 'error');
+      if (res.success) {
+        showToast('All games enabled successfully! All modules accepting bets.', 'success');
+      } else {
+        showToast('Error enabling all games', 'error');
+      }
+    } finally {
+      setIsUpdatingAll(false);
     }
   };
 
   // 1-Click Disable All Games
   const handleDisableAllGames = async () => {
     setIsUpdatingAll(true);
-    const res = store.toggleAllGames(false, adminId, 'Master Admin 1-click DISABLE ALL GAMES button');
-    await apiClient.toggleAllGames(false, adminId, tokenToUse).catch(() => {});
-    setIsUpdatingAll(false);
+    try {
+      const res = store.toggleAllGames(false, adminId, 'Master Admin 1-click DISABLE ALL GAMES button');
+      setSyncTick((t) => t + 1);
+      await Promise.allSettled([
+        firebaseSync.pushAdminSettingsToRtdb(store.getAdminSettings()),
+        apiClient.toggleAllGames(false, adminId, tokenToUse)
+      ]);
 
-    if (res.success) {
-      showToast('All games disabled! Betting temporarily paused across all modules.', 'info');
-    } else {
-      showToast('Error disabling all games', 'error');
+      if (res.success) {
+        showToast('All games disabled! Betting temporarily paused across all modules.', 'info');
+      } else {
+        showToast('Error disabling all games', 'error');
+      }
+    } finally {
+      setIsUpdatingAll(false);
     }
   };
 
@@ -304,8 +343,8 @@ export const AdminGameSwitchboard: React.FC<AdminGameSwitchboardProps> = ({
       {/* Grid of All Games with Individual 1-Click Toggles */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
         {gamesCatalog.map((game) => {
-          const mod = featureModules[game.id];
-          const isEnabled = mod ? mod.enabled && mod.status === 'active' : true;
+          const isEnabled = store.isGameModuleActive(game.id);
+          const isBusy = busyId === game.id || isUpdatingAll;
           const Icon = game.icon;
 
           return (
@@ -346,8 +385,9 @@ export const AdminGameSwitchboard: React.FC<AdminGameSwitchboardProps> = ({
                       type="button"
                       role="switch"
                       aria-checked={isEnabled}
+                      disabled={isBusy}
                       onClick={() => handleToggleGame(game.id, isEnabled, game.title)}
-                      className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
                         isEnabled ? 'bg-emerald-500 shadow-md shadow-emerald-500/30' : 'bg-slate-700'
                       }`}
                       title={isEnabled ? `Click to Disable ${game.title}` : `Click to Enable ${game.title}`}
@@ -378,14 +418,14 @@ export const AdminGameSwitchboard: React.FC<AdminGameSwitchboardProps> = ({
                       Intervals:
                     </span>
                     {game.submodes.map((sub) => {
-                      const subMod = featureModules[sub.id];
-                      const subEnabled = subMod ? subMod.enabled && subMod.status === 'active' : true;
+                      const subEnabled = store.isGameModuleActive(sub.id);
                       return (
                         <button
                           key={sub.id}
                           type="button"
+                          disabled={busyId === sub.id || isUpdatingAll}
                           onClick={() => handleToggleSubmode(sub.id, sub.label)}
-                          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition disabled:opacity-50 ${
                             subEnabled && isEnabled
                               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
                               : 'bg-slate-800 border-slate-700 text-slate-500 hover:text-slate-300'
@@ -412,8 +452,9 @@ export const AdminGameSwitchboard: React.FC<AdminGameSwitchboardProps> = ({
 
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => handleToggleGame(game.id, isEnabled, game.title)}
-                  className={`px-2.5 py-1 rounded-xl text-xs font-bold transition flex items-center space-x-1 ${
+                  className={`px-2.5 py-1 rounded-xl text-xs font-bold transition flex items-center space-x-1 disabled:opacity-50 ${
                     isEnabled
                       ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30'
                       : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
